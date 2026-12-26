@@ -1,0 +1,17 @@
+.DS_Store
+xcuserdata/
+DerivedData/
+*.xcuserstate
+
+# Working screenshots and generated test pictures: they stay on this Mac.
+design-shots/
+Tests/gallery/
+
+# Never commit keys or certificates.
+.env*
+*.p12
+*.pem
+*.key
+*.cer
+*.mobileprovision
+*.keychain*
