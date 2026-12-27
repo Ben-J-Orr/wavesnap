@@ -762,16 +762,9 @@ private enum Thumbnails {
         cached("swatch \(palette.id)") { OnboardingStage.swatch(palette, side: Int(Metrics.swatch) * 2) }
     }
 
-    /// The same tile of waves the Dock icon is made from.
+    /// The same tile the Dock icon is made from.
     static func appIcon() -> CGImage? {
-        cached("icon") {
-            var look = Look()
-            look.phase = 3.4
-            look.angle = 4.0
-            var uniforms = look.uniforms(width: 90, height: 90, grainCell: 1)
-            uniforms.b.w = 0
-            return WaveRenderer.shared?.image(width: 90, height: 90, uniforms: uniforms)
-        }
+        cached("icon") { AppIcon.tile(side: 90) }
     }
 }
 

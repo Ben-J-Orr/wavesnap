@@ -13,12 +13,20 @@ work="$(mktemp -d)"
 app="$work/Wavesnap.app"
 trap 'rm -rf "$work"' EXIT
 
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 swiftc -O -parse-as-library -swift-version 5 \
     -target "$(uname -m)-apple-macos14.0" \
     -o "$app/Contents/MacOS/Wavesnap" \
     "$here"/Wavesnap/*.swift
+
+# The app draws its own icon (AppIcon.swift). Kept in the bundle so the Dock and Finder show it
+# while Wavesnap isn't running.
+if "$app/Contents/MacOS/Wavesnap" --iconset "$work/AppIcon.iconset"; then
+    iconutil --convert icns --output "$app/Contents/Resources/AppIcon.icns" "$work/AppIcon.iconset"
+else
+    echo "warning: couldn't draw the icon; the app will draw it when it opens" >&2
+fi
 
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -26,6 +34,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>Wavesnap</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleIdentifier</key><string>local.wavesnap.Wavesnap</string>
     <key>CFBundleName</key><string>Wavesnap</string>
     <key>CFBundlePackageType</key><string>APPL</string>

@@ -14,6 +14,6 @@ swiftc -O -swift-version 5 \
     "$here"/*.swift \
     "$src/Balance.swift" "$src/Composer.swift" "$src/Look.swift" "$src/WaveRenderer.swift" "$src/WindowFit.swift" "$src/CanvasZoom.swift" \
     "$src/WindowSnap.swift" "$src/History.swift" "$src/Preferences.swift" "$src/Theme.swift" "$src/CaptureSound.swift" "$src/HotKey.swift" \
-    "$src/Onboarding.swift" -D ONBOARDING_CHECKS
+    "$src/Onboarding.swift" "$src/AppIcon.swift" -D ONBOARDING_CHECKS
 
 "$work/wavesnap-tests" "$@"

@@ -90,7 +90,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBar: MenuBar?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.applicationIconImage = Self.dockIcon()
+        // build.sh puts the icon in the app. A build made another way (Xcode) draws it here instead.
+        if Bundle.main.url(forResource: "AppIcon", withExtension: "icns") == nil, let icon = AppIcon.icon(side: 1024) {
+            NSApp.applicationIconImage = NSImage(cgImage: icon, size: NSSize(width: 512, height: 512))
+        }
         menuBar = MenuBar()
 
         // Wavesnap keeps running with its window closed so this shortcut stays available.
@@ -121,24 +124,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             AppModel.shared.bringForward()
         }
     }
-
-    /// The Dock icon is a tile of the waves themselves, drawn at launch.
-    private static func dockIcon() -> NSImage? {
-        let side = 512
-        var look = Look()
-        look.phase = 3.4
-        look.angle = 4.0
-        guard let waves = WaveRenderer.shared?.image(
-            width: side, height: side, uniforms: look.uniforms(width: side, height: side, grainCell: 1))
-        else { return nil }
-        let image = NSImage(size: NSSize(width: side, height: side))
-        image.lockFocus()
-        let tile = NSRect(x: 50, y: 50, width: 412, height: 412)
-        NSBezierPath(roundedRect: tile, xRadius: 92, yRadius: 92).addClip()
-        NSGraphicsContext.current?.cgContext.draw(waves, in: tile)
-        image.unlockFocus()
-        return image
-    }
 }
 
 /// `Wavesnap --render input.png output.png [palette] [ratio] [nobalance]` dresses a file without
@@ -164,6 +149,10 @@ enum CommandLineRender {
     static func runIfRequested() {
         let arguments = CommandLine.arguments
         if arguments.contains("--select") { runSelectionOnly() }
+        // `Wavesnap --iconset folder` writes the app's icon in every size, for build.sh.
+        if let flag = arguments.firstIndex(of: "--iconset"), arguments.count > flag + 1 {
+            exit(AppIcon.write(to: URL(fileURLWithPath: arguments[flag + 1])) ? 0 : 1)
+        }
         guard let flag = arguments.firstIndex(of: "--render"), arguments.count > flag + 2 else { return }
         var look = Look()
         for option in arguments.dropFirst(flag + 3) {
