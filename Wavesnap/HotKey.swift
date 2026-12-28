@@ -7,8 +7,9 @@ struct HotKey: Equatable {
     /// Carbon's modifier bits: `cmdKey`, `shiftKey`, `optionKey`, `controlKey`.
     var modifiers: UInt32
 
-    /// ⇧⌘S, the capture shortcut Wavesnap starts with.
-    static let standard = HotKey(keyCode: UInt32(kVK_ANSI_S), modifiers: UInt32(cmdKey | shiftKey))
+    /// ⇧⌘S, the capture shortcut Wavesnap starts with, wherever this keyboard has its S.
+    static let standard = HotKey(keyCode: UInt32(keys.first { $0.value.cap == "S" }?.key ?? kVK_ANSI_S),
+                                 modifiers: UInt32(cmdKey | shiftKey))
 
     init(keyCode: UInt32, modifiers: UInt32) {
         self.keyCode = keyCode
@@ -68,6 +69,22 @@ struct HotKey: Equatable {
         return flags
     }
 
+    /// What a key types on the keyboard in use: the one marked Q in Britain types A in France. Nil
+    /// for a keyboard without Latin letters, where shortcuts go by the usual ones.
+    private static func typed(_ code: Int) -> String? {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let layout = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        var dead: UInt32 = 0, count = 0
+        var letters = [UniChar](repeating: 0, count: 4)
+        let status = layout.withUnsafeBytes {
+            UCKeyTranslate($0.bindMemory(to: UCKeyboardLayout.self).baseAddress!, UInt16(code), UInt16(kUCKeyActionDisplay), 0,
+                           UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, letters.count, &count, &letters)
+        }
+        guard status == noErr, count == 1, let letter = UnicodeScalar(letters[0]), (0x21...0x7E).contains(letter.value) else { return nil }
+        return String(letter).uppercased()
+    }
+
     /// The keys a shortcut can end in: what is printed on the key, and what a menu calls it.
     private static let keys: [Int: (cap: String, menu: String)] = {
         var keys: [Int: (cap: String, menu: String)] = [:]
@@ -85,7 +102,11 @@ struct HotKey: Equatable {
             (kVK_ANSI_Quote, "'"), (kVK_ANSI_Comma, ","), (kVK_ANSI_Period, "."), (kVK_ANSI_Slash, "/"),
             (kVK_ANSI_Grave, "`"),
         ]
-        for (code, cap) in printed { keys[code] = (cap, cap.lowercased()) }
+        for (code, usual) in printed {
+            // Digits stay digits, also where they are typed with Shift.
+            let cap = Int(usual) == nil ? typed(code) ?? usual : usual
+            keys[code] = (cap, cap.lowercased())
+        }
         func arrow(_ key: Int) -> String { String(UnicodeScalar(UInt16(key)).map(Character.init) ?? " ") }
         keys[kVK_Space] = ("␣", " ")
         keys[kVK_Return] = ("↩", "\r")

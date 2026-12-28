@@ -11,16 +11,20 @@ struct SharedLink: Codable, Equatable, Identifiable {
     let service: CloudService
     /// How the service names the uploaded copy.
     let file: String
-    let url: URL
+    var url: URL
     let date: Date
     /// Tells whether the picture has changed since.
     let fingerprint: String
+    /// The account it was uploaded to. Missing for links made before this was kept.
+    var account: String?
 }
 
 /// Where the sign-ins are kept: the Mac's keychain in the app, memory in the checks.
 protocol SignInStore: AnyObject {
-    func read(_ service: CloudService) -> String?
-    func write(_ value: String?, for service: CloudService)
+    /// Nil when there is no sign-in. Throws when there may be one that can't be got at just now.
+    func read(_ service: CloudService) throws -> String?
+    @discardableResult
+    func write(_ value: String?, for service: CloudService) -> Bool
 }
 
 final class KeychainStore: SignInStore {
@@ -28,25 +32,30 @@ final class KeychainStore: SignInStore {
         [kSecClass: kSecClassGenericPassword, kSecAttrService: "Wavesnap sharing", kSecAttrAccount: service.name]
     }
 
-    func read(_ service: CloudService) -> String? {
+    func read(_ service: CloudService) throws -> String? {
         var found: CFTypeRef?
         let query = query(service).merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 }
-        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let data = found as? Data else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &found)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = found as? Data else { throw CloudError.keychain }
         return String(decoding: data, as: UTF8.self)
     }
 
-    func write(_ value: String?, for service: CloudService) {
+    func write(_ value: String?, for service: CloudService) -> Bool {
         SecItemDelete(query(service) as CFDictionary)
-        guard let value else { return }
+        guard let value else { return true }
         let item = query(service).merging([kSecValueData: Data(value.utf8)]) { $1 }
-        SecItemAdd(item as CFDictionary, nil)
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 }
 
 final class MemoryStore: SignInStore {
     private var values: [CloudService: String] = [:]
     func read(_ service: CloudService) -> String? { values[service] }
-    func write(_ value: String?, for service: CloudService) { values[service] = value }
+    func write(_ value: String?, for service: CloudService) -> Bool {
+        values[service] = value
+        return true
+    }
 }
 
 /// Sharing pictures as links: which accounts are connected, and which links are out there.
@@ -128,7 +137,7 @@ final class Sharing {
         let tokens = try await client.tokens(code: try await listener.code(), proof: proof)
         guard let refresh = tokens.refresh else { throw CloudError.signInRefused }
         let name = try await client.account(access: tokens.access)
-        store.write(refresh, for: service)
+        guard store.write(refresh, for: service) else { throw CloudError.keychain }
         access[service] = tokens
         setAccount(name, for: service)
     }
@@ -141,7 +150,7 @@ final class Sharing {
 
     /// Forgets the account. Links already shared go on working.
     func disconnect(_ service: CloudService) async {
-        if let client = clients[service], let refresh = store.read(service), let token = try? await token(for: service) {
+        if let client = clients[service], let refresh = try? store.read(service), let token = try? await token(for: service) {
             try? await client.signOut(access: token, refresh: refresh)
         }
         forget(service)
@@ -161,7 +170,7 @@ final class Sharing {
     /// A pass for one hour or so, renewed when it is nearly over.
     private func token(for service: CloudService) async throws -> String {
         if let current = access[service], current.expires.timeIntervalSinceNow > 60 { return current.access }
-        guard let client = clients[service], let refresh = store.read(service) else { throw CloudError.signedOut }
+        guard let client = clients[service], let refresh = try store.read(service) else { throw CloudError.signedOut }
         let fresh = try await client.tokens(refresh: refresh)
         access[service] = fresh
         if let changed = fresh.refresh { store.write(changed, for: service) }
@@ -192,13 +201,31 @@ final class Sharing {
     /// A link to the picture. One that was shared before and hasn't changed keeps its link.
     func link(to png: Data, named name: String, entry: UUID?, on service: CloudService) async throws -> URL {
         let fingerprint = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()
-        if let known = links.first(where: { $0.service == service && $0.fingerprint == fingerprint }) { return known.url }
+        if let known = links.first(where: { $0.service == service && $0.fingerprint == fingerprint && isOurs($0) }) {
+            do {
+                let url = try await using(service) { try await $0.renewed(known.url, to: known.file, access: $1) }
+                // Deleted on the service's side since: it is uploaded again.
+                if url == nil { links.removeAll { $0.id == known.id } }
+                if let url, let index = links.firstIndex(where: { $0.id == known.id }) { links[index].url = url }
+                if url != known.url { saveLinks() }
+                if let url { return url }
+            } catch CloudError.offline {
+                return known.url
+            }
+        }
         let upload = try await using(service) { try await $0.upload(png, named: name, access: $1) }
         links.insert(SharedLink(id: UUID(), entry: entry, service: service, file: upload.file, url: upload.link,
-                                date: Date(), fingerprint: fingerprint), at: 0)
+                                date: Date(), fingerprint: fingerprint, account: accounts[service]), at: 0)
         saveLinks()
         defaults.set(service.rawValue, forKey: Self.lastKey)
         return upload.link
+    }
+
+    /// Whether the account connected now is the one the link was made with. Another account can't see
+    /// the picture, and would say that it has gone.
+    private func isOurs(_ link: SharedLink) -> Bool {
+        guard let maker = link.account, let now = accounts[link.service] else { return true }
+        return maker == now
     }
 
     /// Takes down every link made from a screenshot.
@@ -210,6 +237,7 @@ final class Sharing {
         var problem: Error?
         for link in gone {
             do {
+                if let maker = link.account, !isOurs(link) { throw CloudError.otherAccount(maker) }
                 try await using(link.service) { try await $0.remove(link.file, access: $1) }
                 links.removeAll { $0.id == link.id }
                 saveLinks()

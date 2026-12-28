@@ -296,6 +296,16 @@ private func historyChecks() {
               "the index stops listing the dropped entry")
         check(isColour(reloaded.original(for: made[0])?.image, red), "the entries that are left still work")
 
+        // One line from a version that knows more than this one.
+        if var lines = (try? JSONSerialization.jsonObject(with: Data(contentsOf: index))) as? [Any] {
+            lines.insert(["entry": "something new"], at: 1)
+            try? JSONSerialization.data(withJSONObject: lines).write(to: index)
+            let mixed = History(directory: directory)
+            mixed.waitUntilWritten()
+            check(mixed.entries == [made[2], made[0]] && isColour(mixed.original(for: made[0])?.image, red),
+                  "one line that can't be read doesn't cost the other screenshots", "\(mixed.entries.count)")
+        }
+
         try? Data("{ this is not an index".utf8).write(to: index)
         let damaged = History(directory: directory)
         check(damaged.entries.isEmpty, "a damaged index gives an empty history")

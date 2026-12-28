@@ -238,6 +238,7 @@ struct Look: Equatable {
     /// Anything missing or out of range falls back to the usual.
     init(stored: [String: Any]) {
         var look = Look()
+        func number(_ key: String) -> Double? { (stored[key] as? Double).flatMap { $0.isFinite ? $0 : nil } }
         if stored["palette"] as? String == Palette.ownID, let hex = stored["colour"] as? Int, let hex = UInt32(exactly: hex) {
             look.palette = Palette(own: Palette("", crest: hex, glow: hex, base: hex).glow)
         }
@@ -245,17 +246,17 @@ struct Look: Equatable {
             look.palette = palette
         }
         if let raw = stored["style"] as? String, let style = BackdropStyle(rawValue: raw) { look.style = style }
-        if let value = stored["phase"] as? Double { look.phase = Float(value) }
-        if let value = stored["angle"] as? Double { look.angle = Float(value) }
-        if let value = stored["padding"] as? Double { look.padding = min(max(value, 0), 1) }
-        if let value = stored["corner"] as? Double { look.corner = min(max(value, 0), 1) }
-        if let value = stored["shadow"] as? Double { look.shadow = min(max(value, 0), 1) }
-        if let value = stored["size"] as? Double { look.size = min(max(value, 0), 1) }
+        if let value = number("phase"), abs(value) < 1e6 { look.phase = Float(value) }
+        if let value = number("angle"), abs(value) < 1e6 { look.angle = Float(value) }
+        if let value = number("padding") { look.padding = min(max(value, 0), 1) }
+        if let value = number("corner") { look.corner = min(max(value, 0), 1) }
+        if let value = number("shadow") { look.shadow = min(max(value, 0), 1) }
+        if let value = number("size") { look.size = min(max(value, 0), 1) }
         if let raw = stored["ratio"] as? String, let ratio = Ratio(rawValue: raw) { look.ratio = ratio }
         if let value = stored["balance"] as? Bool { look.balance = value }
         look.picture = stored["picture"] as? String
         if look.style == .picture, look.picture == nil { look.style = .waves }
-        if let value = stored["blur"] as? Double { look.blur = min(max(value, 0), 1) }
+        if let value = number("blur") { look.blur = min(max(value, 0), 1) }
         look.watermark.isOn = stored["watermark"] as? Bool ?? false
         look.watermark.text = stored["watermarkText"] as? String ?? ""
         look.watermark.logo = stored["watermarkLogo"] as? String

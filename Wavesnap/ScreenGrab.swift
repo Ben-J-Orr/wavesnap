@@ -99,6 +99,8 @@ private enum BackgroundCursor {
 
 private final class OverlayWindow: NSPanel {
     override var canBecomeKey: Bool { true }
+    /// The shortcut also works while a Save or Open window is waiting for an answer.
+    override var worksWhenModal: Bool { get { true } set {} }
 }
 
 private final class SelectionView: NSView {

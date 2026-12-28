@@ -11,6 +11,25 @@ func runExportChecks() {
     section("Backdrops and export")
     let shot = picture(800, 500, background: CGColor(gray: 1, alpha: 1)) { _ in }
 
+    let wide = FileNames.name(String(repeating: "写真👨‍👩‍👧 ", count: 60), date: Date(), look: "Wave")
+    check(!wide.isEmpty && wide.utf8.count <= 200 && !wide.hasSuffix(" "), "a long name in emoji still fits what the disk allows", "\(wide.utf8.count)")
+
+    let broken = Look(stored: Look().stored.mapValues { _ in Double.nan })
+    check(broken == Look() && Composer.render(shot: shot, look: broken) != nil, "settings that aren't numbers are left out")
+
+    // Long ones are brought down before they are dressed; what is on them must stay where it was.
+    do {
+        let long = picture(600, 6000, background: CGColor(gray: 1, alpha: 1)) { _ in }
+        var look = Look()
+        look.ratio = .linkedIn
+        let cover = Mark(kind: .cover, from: CGPoint(x: 0, y: 2000), to: CGPoint(x: 600, y: 4000), colour: .black)
+        let made = Composer.render(shot: long, look: look, marking: Marking(marks: [cover], original: CGSize(width: 600, height: 6000)))
+        let size = look.ratio.pixels!
+        let map = made.map(Bitmap.init)
+        check(made.map { CGFloat($0.width) == size.width && CGFloat($0.height) == size.height } == true && (map?[Int(size.width) / 2, Int(size.height) / 2].r ?? 255) < 40
+              && (map?[Int(size.width) / 2, Int(size.height * 0.2)].r ?? 0) > 200, "a long screenshot fits a site's size with its marks in place")
+    }
+
     // MARK: Colours
     let teal = Palette(own: SIMD3(0.1, 0.6, 0.55))
     check(teal.isOwn && !Palette.all.contains { $0.isOwn }, "a colour of your own is told apart from the eight")

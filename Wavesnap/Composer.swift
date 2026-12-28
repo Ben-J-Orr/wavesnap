@@ -29,7 +29,16 @@ enum Composer {
     }
 
     static func render(shot: CGImage, look: Look, marking: Marking = Marking()) -> CGImage? {
-        dress(shot: shot, look: look).map(marking.applied).map { sized($0, for: look.ratio) }
+        dress(shot: suited(shot, to: look), look: look).flatMap(marking.applied).map { sized($0, for: look.ratio) }
+    }
+
+    /// A site's own size is small, and a long screenshot's canvas may be many times that. It is
+    /// brought down to twice the size first: that looks the same and saves a lot of time and memory.
+    private static func suited(_ shot: CGImage, to look: Look) -> CGImage {
+        guard let size = look.ratio.pixels else { return shot }
+        let share = 2 * size.width / CGFloat(canvasSize(for: shot, look: look).width)
+        guard share < 0.9 else { return shot }
+        return Pixels.downscaled(shot, maxSide: max(1, (CGFloat(max(shot.width, shot.height)) * share).rounded()))
     }
 
     /// For a site with a size of its own, the finished picture in exactly that size.
@@ -156,10 +165,22 @@ enum Pixels {
     }
 
     private static func shot(from source: CGImageSource) -> Shot? {
-        guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        guard let image = upright(source, properties) ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         let dpi = (properties?[kCGImagePropertyDPIWidth] as? Double) ?? 72
         return Shot(image: image, dpi: max(dpi, 72))
+    }
+
+    /// Phones store a photo the way the sensor saw it, with a note of which way up it goes. Nil
+    /// when there is no such note, or nothing to turn.
+    private static func upright(_ source: CGImageSource, _ properties: [CFString: Any]?) -> CGImage? {
+        guard let turn = properties?[kCGImagePropertyOrientation] as? Int, turn != 1,
+              let w = properties?[kCGImagePropertyPixelWidth] as? Int, let h = properties?[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(w, h),
+        ] as CFDictionary)
     }
 
     static func png(_ image: CGImage, dpi: Double) -> Data? { encode(image, dpi: dpi, as: .png) }

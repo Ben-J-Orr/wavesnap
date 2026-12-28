@@ -254,6 +254,8 @@ struct CanvasEvents: NSViewRepresentable {
                     }
                     return false
                 }
+                // Delete and Escape belong to a text field someone is typing in.
+                if flags.isEmpty, window.firstResponder is NSTextView { return false }
                 if event.keyCode == 53, flags.isEmpty, model.isCropping { model.editing.tab = .backdrop; return true }
                 if model.editing.selected != nil, flags.isEmpty {
                     if event.keyCode == 53 { model.editing.selected = nil; return true }

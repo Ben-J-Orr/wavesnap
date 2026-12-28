@@ -478,6 +478,21 @@ do {
 
 section("Images in and out")
 
+// A photo as a phone stores it: lying on its side, with a note of how to turn it.
+for (note, corner) in [(1, (30, 20)), (3, (770, 480)), (6, (480, 30)), (8, (20, 770))] {
+    let stored = picture(800, 500, background: CGColor(gray: 1, alpha: 1)) { fill in
+        fill(CGRect(x: 0, y: 0, width: 120, height: 80), CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+    }
+    let data = NSMutableData()
+    let target = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)!
+    CGImageDestinationAddImage(target, stored, [kCGImagePropertyOrientation: note] as CFDictionary)
+    CGImageDestinationFinalize(target)
+    let shot = Pixels.shot(from: data as Data)
+    let pixel = shot.map { Bitmap($0.image)[corner.0, corner.1] }
+    check(shot.map { [$0.image.width, $0.image.height] } == (note > 4 ? [500, 800] : [800, 500]) && pixel.map { $0.r > 200 && $0.g < 60 } == true,
+          "a photo with turn note \(note) comes in the right way up", "\(shot?.image.width ?? 0) × \(shot?.image.height ?? 0)")
+}
+
 do {
     let data = Pixels.png(sample, dpi: 144)
     check(data != nil, "encodes a PNG")

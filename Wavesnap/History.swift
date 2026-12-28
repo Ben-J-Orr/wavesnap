@@ -61,8 +61,9 @@ final class History {
         let present = Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
         guard !present.isEmpty else { return }
 
-        let listed = (try? Data(contentsOf: files.index))
-            .flatMap { try? JSONDecoder().decode([Stored].self, from: $0) }
+        let index = try? Data(contentsOf: files.index)
+        // One line that can't be read costs that one screenshot, not all of them.
+        let listed = index.flatMap { try? JSONDecoder().decode([Line].self, from: $0) }?.compactMap(\.stored)
         var seen = Set<UUID>()
         let kept = (listed ?? [])
             .filter {
@@ -79,6 +80,9 @@ final class History {
             places[stored.entry.id] = stored.place
             ledger.expect(stored.entry.id, version: 0)
         }
+
+        // The list is there and the disk won't hand it over: that says nothing about the pictures.
+        if index == nil, present.contains(Files.indexName) { return }
 
         // Pictures left behind by a lost index, a crash or a dropped entry would otherwise stay on
         // the disk for good, unseen.
@@ -129,6 +133,9 @@ final class History {
         saveIndex()
         return revised
     }
+
+    /// False once an entry has been cleared or deleted for good.
+    func knows(_ entry: Entry) -> Bool { dpi[entry.id] != nil }
 
     func marks(for entry: Entry) -> [Mark] { marks[entry.id] ?? [] }
 
@@ -342,6 +349,11 @@ final class History {
         // Missing in lists written before there were any.
         var marks: [Mark]?
         var place: Shot.Place?
+    }
+
+    private struct Line: Decodable {
+        let stored: Stored?
+        init(from decoder: Decoder) { stored = try? Stored(from: decoder) }
     }
 
     /// Where things live inside the history folder. Used from the disk queue.

@@ -114,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Wavesnap keeps running with its window closed so this shortcut stays available.
         MainActor.assumeIsolated {
             ControlClick.install()
+            TextKeys.install { AppModel.shared.editing.typing != nil }
             if !CaptureHotKey.shared.resume() {
                 AppModel.shared.note("\(GlobalHotKey.captureLabel) is taken by another app, so it won't capture")
             }
@@ -134,6 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// A screenshot taken a moment before quitting is still being written to the history.
     func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { AppModel.shared.finishUp() }
         History.shared.settle()
         History.shared.waitUntilWritten()
     }

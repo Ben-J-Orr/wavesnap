@@ -259,9 +259,12 @@ struct Marking: Equatable, Sendable {
     }
 
     /// The finished picture with the marks on it. It may be a smaller copy of the real thing.
-    func applied(to dressed: Dressed) -> CGImage {
+    /// Nil when there isn't the memory to draw them: a picture must never go out with what was
+    /// hidden still showing.
+    func applied(to dressed: Dressed) -> CGImage? {
         let picture = dressed.picture, w = picture.width, h = picture.height, rect = dressed.shot
-        guard !isEmpty, width > 0, let context = Self.canvas(w, h) else { return picture }
+        guard !isEmpty else { return picture }
+        guard width > 0, let context = Self.canvas(w, h) else { return nil }
         let scale = rect.width / width
         context.setBlendMode(.copy)
         context.draw(picture, in: CGRect(x: 0, y: 0, width: w, height: h))
@@ -277,11 +280,13 @@ struct Marking: Equatable, Sendable {
         context.saveGState()
         context.addPath(outline)
         context.clip()
-        for mark in marks where mark.kind == .blur { blur(mark, in: context, of: picture, rect, scale) }
+        for mark in marks where mark.kind == .blur {
+            guard blur(mark, in: context, of: picture, rect, scale) else { return nil }
+        }
         for mark in marks where mark.kind == .cover { draw(mark, in: context, rect, scale) }
         context.restoreGState()
         for mark in marks where !mark.kind.isArea { draw(mark, in: context, rect, scale) }
-        return context.makeImage() ?? picture
+        return context.makeImage()
     }
 
     private func draw(_ mark: Mark, in context: CGContext, _ rect: CGRect, _ scale: CGFloat) {
@@ -293,12 +298,13 @@ struct Marking: Equatable, Sendable {
     }
 
     /// The part is boiled down to a few cells of average colour and smoothed out again, so the
-    /// detail is really gone from the pixels.
-    private func blur(_ mark: Mark, in context: CGContext, of picture: CGImage, _ rect: CGRect, _ scale: CGFloat) {
+    /// detail is really gone from the pixels. False when that couldn't be done.
+    private func blur(_ mark: Mark, in context: CGContext, of picture: CGImage, _ rect: CGRect, _ scale: CGFloat) -> Bool {
         let area = mark.rect.offsetBy(dx: offset.x, dy: offset.y)
             .applying(CGAffineTransform(scaleX: scale, y: scale)).offsetBy(dx: rect.minX, dy: rect.minY)
             .integral.intersection(rect.integral)
-        guard area.width >= 1, area.height >= 1, let part = picture.cropping(to: area) else { return }
+        guard area.width >= 1, area.height >= 1 else { return true }
+        guard let part = picture.cropping(to: area) else { return false }
         let unit = Mark.unit(for: original) * scale
         let cell = max(unit * (0.8 + 1.8 * mark.size), min(area.width, area.height) / 6, 2)
         let goal = (w: max(2, Int((area.width / cell).rounded(.up))), h: max(2, Int((area.height / cell).rounded(.up))))
@@ -306,10 +312,10 @@ struct Marking: Equatable, Sendable {
         // Halved step by step: shrinking in one go would skip pixels instead of averaging them.
         while small.width > goal.w || small.height > goal.h {
             let next = (w: max(goal.w, (small.width + 1) / 2), h: max(goal.h, (small.height + 1) / 2))
-            guard let smaller = Self.canvas(next.w, next.h) else { return }
+            guard let smaller = Self.canvas(next.w, next.h) else { return false }
             smaller.interpolationQuality = .high
             smaller.draw(small, in: CGRect(x: 0, y: 0, width: next.w, height: next.h))
-            guard let image = smaller.makeImage() else { return }
+            guard let image = smaller.makeImage() else { return false }
             small = image
         }
         // A strip this thin is a line of words. Averages of letters can be matched against a
@@ -320,6 +326,7 @@ struct Marking: Equatable, Sendable {
         context.scaleBy(x: 1, y: -1)
         context.draw(small, in: CGRect(origin: .zero, size: area.size))
         context.restoreGState()
+        return true
     }
 
     private static func canvas(_ w: Int, _ h: Int) -> CGContext? {
@@ -353,7 +360,7 @@ struct Marking: Equatable, Sendable {
     }
 
     /// The original screenshot with everything blurred or covered hidden, for reading its words.
-    func concealed(_ picture: CGImage) -> CGImage {
+    func concealed(_ picture: CGImage) -> CGImage? {
         Marking(marks: marks.filter(\.kind.isArea), original: original)
             .applied(to: Dressed(picture: picture, shot: CGRect(origin: .zero, size: original), corner: 0))
     }

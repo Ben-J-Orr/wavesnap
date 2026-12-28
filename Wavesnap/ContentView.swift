@@ -64,29 +64,6 @@ struct ContentView: View {
             if !waiting { model.showsHistory = false }
         }
         .background(theme.bench.ignoresSafeArea())
-        .overlay(alignment: .top) {
-            if let notice = model.notice, let action = model.noticeAction {
-                ActionNotice(text: notice, button: action.title, help: action.help, action: action.run)
-                    .padding(.top, 10)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-            } else if let notice = model.notice {
-                Text(notice)
-                    .font(.callout.weight(.medium))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.top, 10)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-            } else if !History.shared.discarded.isEmpty {
-                let count = History.shared.discarded.count
-                ActionNotice(text: count == 1 ? "Screenshot deleted" : "\(count) screenshots deleted", button: "Undo",
-                             help: count == 1 ? "Bring it back (⌘Z)" : "Bring back the last one (⌘Z)") { model.undoDelete() }
-                    .padding(.top, 10)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-            }
-        }
-        .animation(.snappy(duration: 0.22), value: model.notice)
-        .animation(.snappy(duration: 0.22), value: History.shared.discarded)
         .onChange(of: History.shared.discarded.count) { before, now in
             if now > before {
                 AccessibilityNotification.Announcement("Screenshot deleted. Command Z brings it back.").post()
@@ -112,6 +89,30 @@ struct ContentView: View {
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: Preferences.shared.isShowing ? 0.2 : 0.14), value: Preferences.shared.isShowing)
+        // Above Settings, whose Connect and Stop buttons answer here too.
+        .overlay(alignment: .top) {
+            if let notice = model.notice, let action = model.noticeAction {
+                ActionNotice(text: notice, button: action.title, help: action.help, action: action.run)
+                    .padding(.top, 10)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            } else if let notice = model.notice {
+                Text(notice)
+                    .font(.callout.weight(.medium))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.top, 10)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            } else if !History.shared.discarded.isEmpty {
+                let count = History.shared.discarded.count
+                ActionNotice(text: count == 1 ? "Screenshot deleted" : "\(count) screenshots deleted", button: "Undo",
+                             help: count == 1 ? "Bring it back (⌘Z)" : "Bring back the last one (⌘Z)") { model.undoDelete() }
+                    .padding(.top, 10)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(.snappy(duration: 0.22), value: model.notice)
+        .animation(.snappy(duration: 0.22), value: History.shared.discarded)
         .onAppear {
             let openWindow = openWindow
             model.showWindow = { openWindow(id: "main") }

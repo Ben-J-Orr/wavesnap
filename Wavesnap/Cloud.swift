@@ -37,6 +37,10 @@ enum CloudError: Error, Equatable {
     case signInBusy
     case full
     case noPublicLinks
+    case alreadyShared
+    /// The link was made from another account, named here.
+    case otherAccount(String)
+    case keychain
     case failed(Int)
 
     func message(for service: CloudService) -> String {
@@ -48,6 +52,9 @@ enum CloudError: Error, Equatable {
         case .signInBusy: "Another app is in the way of signing in. Restart your Mac and try again."
         case .full: "Your \(service.name) is full. Free up some space and try again."
         case .noPublicLinks: "This \(service.name) account doesn't allow links that anyone can open."
+        case .alreadyShared: "That picture already has a link."
+        case .otherAccount(let name): "It was shared from \(name). Connect that account in Settings, then stop it."
+        case .keychain: "Couldn't get your \(service.name) sign-in from the Mac's keychain. Unlock it and try again."
         case .failed(let status): "\(service.name) couldn't do that (error \(status)). Try again in a minute."
         }
     }
@@ -252,6 +259,22 @@ struct CloudClient: Sendable {
         }
     }
 
+    /// The link to a picture uploaded before, made again if only the link was taken away. Nil when
+    /// the picture itself has gone.
+    func renewed(_ known: URL, to file: String, access: String) async throws -> URL? {
+        do {
+            if service == .googleDrive {
+                let page = hosts.googleAPI + "/drive/v3/files/\(file)?fields=trashed"
+                if try await send(Self.request("GET", page, access: access))["trashed"] as? Bool == true { return nil }
+            }
+            return try await publicLink(to: file, access: access)
+        } catch CloudError.alreadyShared {
+            return known
+        } catch CloudError.failed(404) {
+            return nil
+        }
+    }
+
     /// Takes a picture down: its link stops working. Both services keep it in their own bin for a
     /// while. One that has already gone counts as taken down.
     func remove(_ file: String, access: String) async throws {
@@ -329,6 +352,7 @@ struct CloudClient: Sendable {
     static func problem(_ status: Int, _ body: String) -> CloudError {
         func says(_ words: String...) -> Bool { words.contains { body.contains($0) } }
         if says("insufficient_space", "storageQuotaExceeded") { return .full }
+        if says("shared_link_already_exists") { return .alreadyShared }
         if says("email_not_verified", "publishOutNotPermitted", "settings_error") { return .noPublicLinks }
         if status == 401 || says("invalid_grant", "missing_scope", "insufficientPermissions") { return .signedOut }
         if says("not_found") { return .failed(404) }

@@ -19,7 +19,7 @@ private func stripes(_ w: Int, _ h: Int, along: Bool = false) -> CGImage {
 private func marked(_ image: CGImage, _ marks: [Mark], look: Look? = nil) -> CGImage {
     let size = CGSize(width: image.width, height: image.height)
     if let look { return Composer.render(shot: image, look: look, marking: Marking(marks: marks, original: size))! }
-    return Marking(marks: marks, original: size).applied(to: Dressed(picture: image, shot: CGRect(origin: .zero, size: size), corner: 0))
+    return Marking(marks: marks, original: size).applied(to: Dressed(picture: image, shot: CGRect(origin: .zero, size: size), corner: 0))!
 }
 
 private func isRed(_ image: CGImage, _ x: Int, _ y: Int) -> Bool {
@@ -56,7 +56,10 @@ func runMarkChecks() {
     let big = Bitmap(marked(stripes(800, 500), [Mark(kind: .blur, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))]))
     check(stride(from: 120, to: 480, by: 5).allSatisfy { (90...165).contains(big[$0, 250].r) }, "a bigger blur averages the detail away")
     check(big[50, 250].r != big[52, 250].r, "and stops at its edges")
-    let hiddenOnly = Marking(marks: [arrow, line], original: CGSize(width: 800, height: 500)).concealed(stripes(800, 500))
+    let hiddenOnly = Marking(marks: [arrow, line], original: CGSize(width: 800, height: 500)).concealed(stripes(800, 500))!
+    let impossible = Marking(marks: [Mark(kind: .cover, from: .zero, to: CGPoint(x: 9, y: 9))], original: .zero, width: 0)
+    check(impossible.applied(to: Dressed(picture: stripes(40, 40), shot: CGRect(x: 0, y: 0, width: 40, height: 40), corner: 0)) == nil,
+          "a picture whose marks can't be drawn isn't handed out without them")
     check(!isRed(hiddenOnly, 490, 295), "reading the words leaves out arrows")
 
     // MARK: Staying in place
@@ -170,6 +173,16 @@ func runMarkChecks() {
     check(finds("version 14.6.1 at 10:30:15", .address).isEmpty, "versions and times aren't")
     check(finds("key sk-test_9fK2LmQ8xYz41Bv7Rn0PwT", .key).count == 1, "a key is found")
     check(finds("Password: hunter22", .key) == ["hunter22"], "so is a password, without its label")
+    check(finds("Passphrase: correct horse battery staple", .key) == ["correct horse battery staple"], "a phrase is hidden to its end")
+    check(finds("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCY", .key) == ["wJalrXUtnFEMI/K7MDENG/bPxRfiCY"]
+          && finds("SECRET_KEY=django-insecure-hunter", .key) == ["django-insecure-hunter"] && finds("DB_PASS=hunterhorse", .key) == ["hunterhorse"],
+          "so are the values in a settings file")
+    check(finds(#"{"password": "ab cdef", "name": "Ben"}"#, .key) == ["ab cdef"], "one in quotes ends at the quote")
+    check(finds("postgres://admin:hunter@localhost:5432/app", .key) == ["hunter"] && finds("Authorization: Bearer abcdefgh.ijk", .key) == ["abcdefgh.ijk"],
+          "so is the one in a sign-in address, and a bearer pass")
+    for plain in ["Passport control: gate 12", "Compass: north", "Passengers: 214", "http://localhost:3000/path", "Keyboard: British", "The key: patience", "Secretary: Ann Lee"] {
+        check(finds(plain, .key).isEmpty, "ordinary words are left alone: \(plain)", "\(finds(plain, .key))")
+    }
     check(finds("wavesnap-turns-screenshots-into-pictures-2026", .key).isEmpty, "a long web address isn't")
     arrow.colour = .blue
     check((try? JSONDecoder().decode(Mark.self, from: JSONEncoder().encode(arrow))) == arrow, "marks survive being stored")

@@ -238,6 +238,9 @@ enum FileNames {
         name = String(name.map { "/:\\\n\r\t\0".contains($0) ? "-" : $0 }).trimmingCharacters(in: .whitespaces)
         while name.hasPrefix(".") { name.removeFirst() }
         name = String(name.prefix(120))
+        // The disk allows 255 bytes, ending included, and an emoji or a Chinese letter takes several.
+        while name.utf8.count > 200 { name.removeLast() }
+        name = name.trimmingCharacters(in: .whitespaces)
         return name.isEmpty ? FileNames.name(standard, date: date, look: look, zone: zone) : name
     }
 }

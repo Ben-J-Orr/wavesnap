@@ -192,9 +192,22 @@ private func checkSharing() async {
     check(sent?.body == picture && sent?.headers["Authorization"] == "Bearer pass-ann" && PretendCloud.files.values.allSatisfy { $0 == "ann" },
           "the picture goes to the account of whoever shared it")
     check(ann.isShared(entry) && !bob.isShared(entry) && !ann.isShared(nil), "the screenshot is marked as shared")
-    let before = PretendCloud.asked.count
+    func uploads() -> Int { PretendCloud.asked.filter { $0.url.path.hasSuffix("/upload") }.count }
+    let before = uploads()
     _ = try? await ann.link(to: picture, named: "b.png", entry: entry, on: .dropbox)
-    check(PretendCloud.asked.count == before, "sharing the same picture again gives the same link without sending it again")
+    check(uploads() == before && ann.links.count == 1, "sharing the same picture again gives the same link without sending it again")
+    let there = #"{"error_summary":"shared_link_already_exists/metadata/.."}"#, goneNow = #"{"error_summary":"path/not_found/"}"#
+    PretendCloud.instead = [("/create_shared_link_with_settings", 409, there)]
+    let same = try? await ann.link(to: picture, named: "b.png", entry: entry, on: .dropbox)
+    check(uploads() == before && same == link, "a link Dropbox says is there already is used again")
+    PretendCloud.files = [:]
+    PretendCloud.instead = [("/create_shared_link_with_settings", 409, goneNow)]
+    let anew = try? await ann.link(to: picture, named: "b.png", entry: entry, on: .dropbox)
+    check(uploads() == before + 1 && anew != nil && ann.links.count == 1, "a picture deleted on Dropbox's side is uploaded again instead of giving a dead link")
+    PretendCloud.offline = true
+    let away = try? await ann.link(to: picture, named: "b.png", entry: entry, on: .dropbox)
+    check(away == ann.links.first?.url, "without internet the link known still comes back")
+    PretendCloud.offline = false
     _ = try? await ann.link(to: other, named: "a.png", entry: entry, on: .dropbox)
     check(ann.links.count == 2, "a changed picture gets a link of its own")
 
@@ -234,6 +247,36 @@ private func checkSharing() async {
     let five = Data("five".utf8)
     verify(await problem { _ = try await again.link(to: five, named: "e.png", entry: nil, on: .dropbox) } == .signedOut
           && !again.isConnected(.dropbox) && stores["ann"]?.read(.dropbox) == nil, "removing Wavesnap on Dropbox's side disconnects it here")
+
+    // Two accounts, one after the other.
+    PretendCloud.reset()
+    stores["eve"] = MemoryStore()
+    let eve = copy(of: "eve", port: 47934)
+    verify(await problem { try await eve.connect(.dropbox); _ = try await eve.link(to: picture, named: "a.png", entry: entry, on: .dropbox) } == nil,
+           "a link is made with one account")
+    UserDefaults(suiteName: "wavesnap-sharing-eve")!.set(["dropbox": "second@example.com"], forKey: "sharingAccounts")
+    let second = copy(of: "eve", port: 47934)
+    let sentSoFar = PretendCloud.asked.count
+    verify(await problem { try await second.stopSharingAll() } == .otherAccount("eve@example.com") && second.links.count == 1
+           && PretendCloud.asked.count == sentSoFar && PretendCloud.files.count == 1, "another account doesn't claim to have stopped a link it can't see")
+    verify(await problem { _ = try await second.link(to: picture, named: "a.png", entry: entry, on: .dropbox) } == nil && second.links.count == 2
+           && second.links.first?.account == "second@example.com", "and the same picture gets a link of its own there")
+    let old = #"[{"id":"\#(UUID())","service":"dropbox","file":"id:1","url":"https://www.dropbox.com/x","date":0,"fingerprint":"f"}]"#
+    check((try? JSONDecoder().decode([SharedLink].self, from: Data(old.utf8)))?.first?.account == nil
+          && (try? JSONDecoder().decode([SharedLink].self, from: Data(old.utf8)))?.count == 1, "links from before accounts were kept still load")
+
+    // A keychain that won't open.
+    final class LockedStore: SignInStore {
+        var wrote = false
+        func read(_ service: CloudService) throws -> String? { throw CloudError.keychain }
+        func write(_ value: String?, for service: CloudService) -> Bool { wrote = true; return false }
+    }
+    let locked = LockedStore()
+    UserDefaults(suiteName: "wavesnap-sharing-eve")!.set(["dropbox": "eve@example.com"], forKey: "sharingAccounts")
+    let shut = Sharing(clients: [CloudClient(service: .dropbox, key: "app", session: PretendCloud.session)], store: locked,
+                       defaults: UserDefaults(suiteName: "wavesnap-sharing-eve")!, file: folder.appendingPathComponent("shut.json"), port: 47935) { _ in }
+    verify(await problem { _ = try await shut.link(to: picture, named: "a.png", entry: nil, on: .dropbox) } == .keychain
+           && shut.isConnected(.dropbox) && !locked.wrote, "a locked keychain doesn't sign anyone out")
 
     // Disconnecting.
     await bob.disconnect(.dropbox)

@@ -115,6 +115,10 @@ private func runHotKeyChecks(_ fresh: Preferences, _ defaults: UserDefaults) {
     func keys(_ code: Int, _ modifiers: UInt32) -> HotKey { HotKey(keyCode: UInt32(code), modifiers: modifiers) }
 
     check(fresh.captureHotKey == .standard && HotKey.standard.label == "⇧⌘S", "the capture shortcut is ⇧⌘S to begin with")
+    check(TextKeys.action(for: "v", .command, inMark: false) == #selector(NSText.paste(_:)) && TextKeys.action(for: "c", .command, inMark: false) == #selector(NSText.copy(_:))
+          && TextKeys.action(for: "Z", [.command, .shift], inMark: false) == Selector(("redo:")), "⌘C, ⌘V and ⌘Z go to the words being typed")
+    check(TextKeys.action(for: "v", .command, inMark: true) == nil && TextKeys.action(for: "s", .command, inMark: false) == nil
+          && TextKeys.action(for: "v", [], inMark: false) == nil && TextKeys.action(for: "c", [.command, .shift], inMark: false) == nil, "and nothing else does")
     check(HotKey.standard.problem == nil, "the usual shortcut is one that can be used")
     check(keys(kVK_ANSI_4, cmd | shift | option | control).label == "⌃⌥⇧⌘4", "modifiers are written in the Mac's order")
     check(keys(kVK_Space, option).label == "⌥␣" && keys(kVK_LeftArrow, control | option).label == "⌃⌥←",

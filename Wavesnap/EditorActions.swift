@@ -14,8 +14,12 @@ extension AppModel {
         if let done = editing.release(reach: reach) { commit(done.name, marksBefore: done.before) }
     }
 
-    func finishTyping() {
-        if let done = editing.finishTyping() { commit(done.name, marksBefore: done.before) }
+    /// True when there were words to keep.
+    @discardableResult
+    func finishTyping() -> Bool {
+        guard let done = editing.finishTyping() else { return false }
+        commit(done.name, marksBefore: done.before)
+        return true
     }
 
     func pick(_ tool: Mark.Kind) {
@@ -62,11 +66,15 @@ extension AppModel {
 
     func undo() {
         guard shot != nil, undoName != nil else { return undoDelete() }
-        finishTyping()
+        // With nothing typed yet, taking the empty words away is all there is to undo.
+        if editing.typing != nil, !finishTyping() { return }
         stepEditing(back: true)
     }
 
-    func redo() { stepEditing(back: false) }
+    func redo() {
+        finishTyping()
+        stepEditing(back: false)
+    }
 
     // MARK: Reading the picture
 
@@ -75,9 +83,17 @@ extension AppModel {
         guard let shot else { return }
         finishTyping()
         note("Looking for private details…")
+        let id = openEntryID
         Task {
             let found = try? await PrivateDetails.find(Set(PrivateDetails.Kind.allCases), in: shot.image)
-            guard self.shot?.image === shot.image else { return }
+            // A mark being drawn or typed is finished first: letting go of it would put the marks
+            // back as they were before, without what is hidden here.
+            while editing.grab != nil { try? await Task.sleep(for: .milliseconds(50)) }
+            guard self.shot?.image === shot.image else {
+                if self.shot != nil, id == openEntryID { note("The crop changed, so nothing was hidden. Try again.") }
+                return
+            }
+            finishTyping()
             guard let found else { return note("Couldn't read this picture") }
             let hidden = editing.marks.filter(\.kind.isArea).map { $0.rect.insetBy(dx: -4, dy: -4) }
             let new = found.filter { area in !hidden.contains { $0.contains(area) } }
@@ -96,7 +112,9 @@ extension AppModel {
     func copyText() {
         guard let shot else { return }
         finishTyping()
-        let picture = Marking(marks: editing.marks, original: shot.size).concealed(shot.image)
+        guard let picture = Marking(marks: editing.marks, original: shot.size).concealed(shot.image) else {
+            return note("Couldn't read this picture")
+        }
         Task {
             guard let text = try? await PrivateDetails.text(in: picture) else { return note("Couldn't read this picture") }
             guard !text.isEmpty else { return note("There are no words in this picture") }

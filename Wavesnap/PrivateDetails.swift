@@ -28,7 +28,8 @@ enum PrivateDetails {
         if kinds.contains(.card) { found += matches(card, line).filter { isCard(line[$0]) } }
         if kinds.contains(.address) { found += matches(v4, line) + matches(v6, line) }
         if kinds.contains(.key) {
-            found += matches(knownKey, line) + matches(secret, line, group: 1)
+            found += matches(knownKey, line) + matches(secret, line, group: 1) + matches(secret, line, group: 2) + matches(secret, line, group: 3)
+            found += matches(bearer, line, group: 1) + matches(signInAddress, line, group: 1)
             found += matches(longWord, line).filter { isRandom(line[$0]) }
         }
         // Overlapping finds become one.
@@ -50,7 +51,15 @@ enum PrivateDetails {
     private static let v6 = pattern(#"(?<![0-9A-Fa-f:])(?:(?:[0-9A-Fa-f]{1,4}:){4,7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,6}(?::[0-9A-Fa-f]{1,4}){1,6})(?![0-9A-Fa-f:])"#)
     private static let knownKey = pattern(
         #"(?:sk-|pk-|[srp]k_(?:live|test)_|gh[pousr]_|github_pat_|glpat-|xox[abeprs]-|AKIA|ASIA|AIza|ya29\.|eyJ|SG\.|hf_|npm_|shpat_)[A-Za-z0-9_\-.]{10,}"#)
-    private static let secret = pattern(#"(?i)(?:password|passcode|passphrase|secret|token|api[ _\-]?key)["']?\s*[:=]\s*(\S{4,})"#)
+    // The label may be part of a longer name: DB_PASS, SECRET_KEY, "accessToken". What follows is
+    // hidden up to the closing quote; after a colon, where people write whole phrases, to the end
+    // of the line; and after an equals sign up to the first space.
+    private static let secret = pattern(
+        #"(?i)(?:password|passcode|passphrase|(?<![A-Za-z])(?:pass|passwd|pwd)|secret|token|(?:api|access|private|signing|encryption)[ _\-]?key)"#
+            + #"(?:key)?(?:[_\-][A-Za-z0-9_\-]*)?["'“”‘’]?\s*(?:[:=]\s*["“”]([^"“”]{4,})|:\s*([^\s"“”].{2,}\S)|=\s*(\S{4,}))"#)
+    private static let bearer = pattern(#"(?i)\bbearer\s+([A-Za-z0-9._~+/=\-]{8,})"#)
+    /// The password in postgres://name:password@host.
+    private static let signInAddress = pattern(#"://[^\s/:@]*:([^\s/@]+)@"#)
     private static let longWord = pattern(#"(?<![A-Za-z0-9_\-+/=])[A-Za-z0-9_\-+/=]{24,}(?![A-Za-z0-9_\-+/=])"#)
 
     private static func matches(_ pattern: NSRegularExpression, _ line: String, group: Int = 0) -> [Range<String.Index>] {
