@@ -6,6 +6,18 @@ https://github.com/user-attachments/assets/65c685b5-52ec-40fa-93ac-f2fc1d3da06c
 
 ![Finished screenshots on different Wavesnap backdrops](docs/wall.jpg)
 
+## Download
+
+**[Download Wavesnap for Mac](https://github.com/Ben-J-Orr/wavesnap/releases/latest/download/Wavesnap.dmg)** (free, macOS 14 or later, Apple Silicon and Intel)
+
+1. Open the file you downloaded and drag Wavesnap into Applications.
+2. Open Wavesnap. When your Mac says it can't check it, close the message.
+3. Go to System Settings > Privacy & Security, scroll down and click **Open Anyway**. You only do this once.
+
+Your Mac shows that message because Wavesnap isn't registered with Apple, which costs $99 a year. If you'd rather not skip Apple's check, you can [build it yourself](#build-it).
+
+The first time you take a screenshot, your Mac asks you to allow Screen Recording. Wavesnap shows you where to turn it on.
+
 ## What it does
 
 - **Captures from anywhere.** ⇧⌘S works from any app, and you can change the shortcut. You can also paste, drop or open an image.
@@ -42,11 +54,13 @@ This builds Wavesnap and installs it in `/Applications`, replacing any copy alre
 
 The first time you capture, macOS asks you to allow Screen Recording. Unless you have a code signing certificate named "Wavesnap Local Signing" in your keychain, the app is signed ad hoc, and macOS asks again after each rebuild.
 
+To make the disk image for the download, run `./package.sh`. It puts `Wavesnap.dmg` on your Desktop.
+
 ## Share links
 
-Links go through your own Dropbox or Google Drive account, which you connect in Settings. Wavesnap can only see the pictures it puts there, and your sign-in is kept in the Mac's keychain.
+Links go through your own Dropbox account, or Google Drive if you build Wavesnap with a Google key. You connect it in Settings. Wavesnap can only see the pictures it puts there, and your sign-in is kept in the Mac's keychain.
 
-To make links, your build needs a key that tells Dropbox or Google which app is asking. Without one, everything else still works. Put the keys in a file called `.env.sharing` next to `build.sh`, then build again. Git ignores that file.
+The download is ready to use with Dropbox. If you build Wavesnap yourself, your build needs a key that tells Dropbox or Google which app is asking. Without one, everything else still works. Put the keys in a file called `.env.sharing` next to `build.sh`, then build again. Git ignores that file.
 
 ```sh
 DROPBOX_APP_KEY=your key

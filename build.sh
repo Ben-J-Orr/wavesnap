@@ -15,10 +15,18 @@ trap 'rm -rf "$work"' EXIT
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
-swiftc -O -parse-as-library -swift-version 5 \
-    -target "$(uname -m)-apple-macos14.0" ${=WAVESNAP_FLAGS:-} \
-    -o "$app/Contents/MacOS/Wavesnap" \
-    "$here"/Wavesnap/*.swift
+# For this Mac's own processor, or for every one named in WAVESNAP_ARCHS (see package.sh).
+archs=(${=WAVESNAP_ARCHS:-$(uname -m)})
+builds=()
+for arch in $archs; do
+    swiftc -O -parse-as-library -swift-version 5 \
+        -target "$arch-apple-macos14.0" ${=WAVESNAP_FLAGS:-} \
+        -o "$work/Wavesnap-$arch" \
+        "$here"/Wavesnap/*.swift &
+    builds+=($!)
+done
+for build in $builds; do wait $build; done
+lipo -create "$work"/Wavesnap-$^archs -output "$app/Contents/MacOS/Wavesnap"
 
 # The app draws its own icon (AppIcon.swift). Kept in the bundle so the Dock and Finder show it
 # while Wavesnap isn't running.
