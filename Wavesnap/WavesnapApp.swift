@@ -41,19 +41,33 @@ struct WavesnapApp: App {
                 Button("Save As…") { model.saveAs() }
                     .keyboardShortcut("s", modifiers: [.command, .option])
                     .disabled(model.shot == nil)
+                Divider()
+                // Goes to the account used last.
+                Button("Share Link") { Sharing.shared.offered.first.map { model.shareLink(nil, on: $0) } }
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
+                    .disabled(model.shot == nil || Sharing.shared.offered.isEmpty)
             }
-            // The only thing that can be undone is deleting a screenshot from the history.
+            // Marks and crops in the editor; while waiting, deleting a screenshot from the history.
             CommandGroup(replacing: .undoRedo) {
-                Button(History.shared.discarded.isEmpty ? "Undo" : "Undo Delete Screenshot") { model.undoDelete() }
+                Button(model.undoName.map { "Undo \($0)" } ?? (History.shared.discarded.isEmpty ? "Undo" : "Undo Delete Screenshot")) { model.undo() }
                     .keyboardShortcut("z")
-                    .disabled(History.shared.discarded.isEmpty)
+                    .disabled(model.undoName == nil && History.shared.discarded.isEmpty)
+                Button(model.redoName.map { "Redo \($0)" } ?? "Redo") { model.redo() }
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                    .disabled(model.redoName == nil)
             }
             CommandGroup(replacing: .pasteboard) {
                 Button("Copy Image") { model.copy() }
                     .keyboardShortcut("c")
                     .disabled(model.shot == nil)
+                Button("Copy Text in Picture") { model.copyText() }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                    .disabled(model.shot == nil)
                 Button("Paste Screenshot") { model.paste() }
                     .keyboardShortcut("v")
+                Divider()
+                Button("Hide Private Details") { model.hidePrivateDetails() }
+                    .disabled(model.shot == nil)
             }
             CommandGroup(after: .toolbar) {
                 Button(model.showsHistory ? "Hide History" : "Show History") {
@@ -95,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.applicationIconImage = NSImage(cgImage: icon, size: NSSize(width: 512, height: 512))
         }
         menuBar = MenuBar()
+        NSApp.servicesProvider = self
 
         // Wavesnap keeps running with its window closed so this shortcut stays available.
         MainActor.assumeIsolated {
@@ -102,6 +117,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !CaptureHotKey.shared.resume() {
                 AppModel.shared.note("\(GlobalHotKey.captureLabel) is taken by another app, so it won't capture")
             }
+        }
+    }
+
+    /// "Open in Wavesnap" in the Services menu of other apps and of Finder (see Info.plist).
+    @objc func openInWavesnap(_ pasteboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        MainActor.assumeIsolated {
+            if !AppModel.shared.takeIn(pasteboard) { error.pointee = "That isn't a picture Wavesnap can read." }
         }
     }
 

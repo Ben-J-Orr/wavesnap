@@ -22,7 +22,7 @@ struct EditorCanvas: View {
             ZStack(alignment: .topLeading) {
                 CanvasEvents()
                 picture(zoom)
-                if zoom.isZoomed { mover }
+                if model.editing.tab == .markUp { MarkLayer(zoom: zoom) } else if zoom.isZoomed { mover }
             }
             // The shadow may spill out of the space; a zoomed picture may not.
             .clipShape(Rectangle().inset(by: zoom.isZoomed ? 0 : -60))
@@ -69,7 +69,7 @@ struct EditorCanvas: View {
                 model.changeZoom { if action.direction == .zoomIn { $0.stepIn() } else { $0.stepOut() } }
             }
             // Zoomed in, it reaches past its space; `mover` takes the pointer there instead.
-            .allowsHitTesting(!zoom.isZoomed)
+            .allowsHitTesting(!zoom.isZoomed && model.editing.tab != .markUp)
             .position(zoom.centre)
     }
 
@@ -85,15 +85,20 @@ struct EditorCanvas: View {
     private var menu: some View {
         @Bindable var model = model
         Button { model.copy() } label: { Label("Copy", systemImage: "doc.on.doc") }
+        Button { model.copyText() } label: { Label("Copy text", systemImage: "text.viewfinder") }
         Button { model.save() } label: { Label("Save…", systemImage: "square.and.arrow.down") }
+        Menu { ShareChoices(entry: nil) } label: { Label("Share", systemImage: "square.and.arrow.up") }
+        Divider()
+        Button { model.editing.tab = .crop } label: { Label("Crop", systemImage: "crop") }
+        Button { model.hidePrivateDetails() } label: { Label("Hide private details", systemImage: "eye.slash") }
         Divider()
         Picker(selection: $model.look.style) {
-            ForEach(BackdropStyle.allCases) { Text($0.rawValue).tag($0) }
+            ForEach(BackdropStyle.choices.filter { $0 != .picture || model.look.picture != nil }) { Text($0.rawValue).tag($0) }
         } label: {
             Label("Backdrop style", systemImage: "water.waves")
         }
         Picker(selection: $model.look.palette) {
-            ForEach(Palette.all) { Text($0.id).tag($0) }
+            ForEach(Palette.all + (model.look.palette.isOwn ? [model.look.palette] : [])) { Text($0.id).tag($0) }
         } label: {
             Label("Backdrop colour", systemImage: "circle.lefthalf.filled")
         }
@@ -214,7 +219,7 @@ private struct ZoomControl: View {
 
 /// Listens for what SwiftUI has no gesture for on the Mac: a pinch that knows where the pointer
 /// is, scrolling, a double-click that leaves dragging alone, and Escape before the Close button.
-private struct CanvasEvents: NSViewRepresentable {
+struct CanvasEvents: NSViewRepresentable {
     func makeNSView(context: Context) -> Listener { Listener() }
     func updateNSView(_ view: Listener, context: Context) {}
 
@@ -241,6 +246,19 @@ private struct CanvasEvents: NSViewRepresentable {
             let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
 
             if event.type == .keyDown {
+                if model.editing.typing != nil {
+                    if event.keyCode == 53, flags.isEmpty { model.finishTyping(); return true }
+                    // The Edit menu acts on the picture, so this one is seen to here.
+                    if event.charactersIgnoringModifiers == "a", flags == .command {
+                        return NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                    }
+                    return false
+                }
+                if event.keyCode == 53, flags.isEmpty, model.isCropping { model.editing.tab = .backdrop; return true }
+                if model.editing.selected != nil, flags.isEmpty {
+                    if event.keyCode == 53 { model.editing.selected = nil; return true }
+                    if event.keyCode == 51 || event.keyCode == 117 { model.deleteSelectedMark(); return true }
+                }
                 if event.keyCode == 53, flags.isEmpty, model.zoom.isZoomed {
                     model.changeZoom { $0.fitWindow() }
                     return true
@@ -254,8 +272,9 @@ private struct CanvasEvents: NSViewRepresentable {
             }
 
             let point = convert(event.locationInWindow, from: nil)
-            guard bounds.contains(point) else { return false }
+            guard bounds.contains(point), !model.isCropping else { return false }
             switch event.type {
+            case .leftMouseDown where model.editing.tab == .markUp: return false
             case .magnify:
                 model.zoom.zoom(to: model.zoom.scale * (1 + event.magnification), at: point)
                 return true

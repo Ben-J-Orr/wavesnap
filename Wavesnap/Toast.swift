@@ -10,11 +10,12 @@ final class Toast {
 
     /// `palette` is the backdrop the picture was dressed with: the preview is dyed to match, as the
     /// window is.
-    func show(image: CGImage, palette: Palette, on screen: NSScreen?, onClick: @escaping () -> Void) {
+    func show(image: CGImage, message: String = "Copied to clipboard", palette: Palette, on screen: NSScreen?, onClick: @escaping () -> Void) {
         close()
 
         let view = ToastView(
             image: image,
+            message: message,
             theme: Theme(palette: palette),
             onClick: { [weak self] in
                 self?.close()
@@ -84,6 +85,7 @@ private final class FirstClickHostingView<Content: View>: NSHostingView<Content>
 
 struct ToastView: View {
     let image: CGImage
+    var message = "Copied to clipboard"
     let theme: Theme
     let onClick: () -> Void
     let onHover: (Bool) -> Void
@@ -103,7 +105,7 @@ struct ToastView: View {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 13))
                     .foregroundStyle(theme.accent)
-                Text("Copied to clipboard")
+                Text(message)
                     .fontWeight(.medium)
                     .fixedSize()
                 Spacer(minLength: 6)

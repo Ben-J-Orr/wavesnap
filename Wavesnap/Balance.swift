@@ -30,7 +30,11 @@ enum Balance {
     private static let tolerance = 10
 
     /// Returns the tidied picture, or nil when there is nothing to tidy.
-    static func apply(to image: CGImage) -> CGImage? {
+    static func apply(to image: CGImage) -> CGImage? { tidy(image)?.picture }
+
+    /// The same, with where the original's top left corner ended up in the tidied picture (in
+    /// pixels from its top left; negative where a bar was cut off).
+    static func tidy(_ image: CGImage) -> (picture: CGImage, offset: CGPoint)? {
         guard image.width >= 48, image.height >= 48, image.width * image.height <= 60_000_000,
               var pixels = bytes(of: image) else { return nil }
 
@@ -42,11 +46,14 @@ enum Balance {
             pixels = croppedPixels
         }
         let trimmed = picture !== image
+        let cut = trimmed ? keep?.origin ?? .zero : .zero
+        let onlyTrimmed = trimmed ? (picture: picture, offset: CGPoint(x: -cut.x, y: -cut.y)) : nil
 
         let w = picture.width, h = picture.height
-        guard w >= 48, h >= 48 else { return trimmed ? picture : nil }
+        guard w >= 48, h >= 48 else { return onlyTrimmed }
         let plan = pixels.withUnsafeBufferPointer { study($0, w, h) }
-        return plan.flatMap { rebuild(picture, $0) } ?? (trimmed ? picture : nil)
+        guard let built = plan.flatMap({ rebuild(picture, $0) }) else { return onlyTrimmed }
+        return (built.picture, CGPoint(x: built.offset.x - cut.x, y: built.offset.y - cut.y))
     }
 
     private static func bytes(of image: CGImage) -> [UInt8]? {
@@ -264,7 +271,7 @@ enum Balance {
                     sides: sides, fade: fade, band: band)
     }
 
-    private static func rebuild(_ image: CGImage, _ plan: Plan) -> CGImage? {
+    private static func rebuild(_ image: CGImage, _ plan: Plan) -> (picture: CGImage, offset: CGPoint)? {
         let w = image.width, h = image.height
         let boxW = plan.right - plan.left + 1, boxH = plan.bottom - plan.top + 1
         let current = [plan.left, plan.top, w - 1 - plan.right, h - 1 - plan.bottom]
@@ -327,6 +334,6 @@ enum Balance {
         if plan.sides[3] == .cut {
             fade(side: 3, CGRect(x: 0, y: 0, width: W, height: band[3]), from: CGPoint(x: 0, y: band[3]), to: .zero)
         }
-        return ctx.makeImage()
+        return ctx.makeImage().map { ($0, CGPoint(x: x, y: yFromTop)) }
     }
 }

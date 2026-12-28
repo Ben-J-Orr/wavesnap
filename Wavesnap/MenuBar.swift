@@ -20,6 +20,11 @@ final class MenuBar: NSObject, NSMenuDelegate {
             button.image = icon
             button.toolTip = "Wavesnap"
         }
+        if let button = item.button {
+            let target = DropTarget(frame: button.bounds)
+            target.autoresizingMask = [.width, .height]
+            button.addSubview(target)
+        }
         menu.delegate = self
         // A status item that owns a menu opens it for left and right clicks alike.
         item.menu = menu
@@ -49,6 +54,9 @@ final class MenuBar: NSObject, NSMenuDelegate {
             let actions = NSMenu()
             actions.addItem(ActionItem("Copy") { model.copy(entry) })
             actions.addItem(ActionItem("Open in Editor") { model.reopen(entry) })
+            let share = NSMenuItem(title: "Share", action: nil, keyEquivalent: "")
+            share.submenu = ShareMenu.menu(for: entry)
+            actions.addItem(share)
             actions.addItem(ActionItem("Delete") { model.delete(entry) })
             row.submenu = actions
             menu.addItem(row)
@@ -139,9 +147,39 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 }
 
+/// Lies over the menu bar icon so that a picture can be dropped on it. Clicks go to the icon.
+private final class DropTarget: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([.fileURL, .png, .tiff])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("DropTarget is only made in code") }
+
+    override func mouseDown(with event: NSEvent) { superview?.mouseDown(with: event) }
+    override func rightMouseDown(with event: NSEvent) { superview?.rightMouseDown(with: event) }
+
+    private var isOver = false { didSet { (superview as? NSStatusBarButton)?.highlight(isOver) } }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        isOver = sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [
+            .urlReadingFileURLsOnly: true, .urlReadingContentsConformToTypes: ["public.image"],
+        ]) || sender.draggingPasteboard.availableType(from: [.png, .tiff]) != nil
+        return isOver ? .copy : []
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) { isOver = false }
+    override func draggingEnded(_ sender: NSDraggingInfo) { isOver = false }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        AppModel.shared.takeIn(sender.draggingPasteboard)
+    }
+}
+
 /// A menu item that runs a closure. It is its own target, so the target lives exactly as long as
 /// the item does (`NSMenuItem` doesn't retain its target).
-private final class ActionItem: NSMenuItem {
+final class ActionItem: NSMenuItem {
     private let handler: () -> Void
 
     init(_ title: String, key: String = "", handler: @escaping () -> Void) {

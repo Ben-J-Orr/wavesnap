@@ -11,7 +11,9 @@ struct ContentView: View {
 
     /// The picture's shape, rounded so that tiny changes don't count as a new shape.
     private var pictureShape: Double? {
-        model.preview.map { (Double($0.width) / Double($0.height) * 50).rounded() / 50 }
+        // Cropping shows everything the screenshot was cut from.
+        let shown = model.isCropping ? model.shot?.croppable.image : model.preview
+        return shown.map { (Double($0.width) / Double($0.height) * 50).rounded() / 50 }
     }
 
     /// What the window is fitted to: the picture's shape, and its real size when that is small
@@ -20,7 +22,7 @@ struct ContentView: View {
         // The welcome screens have a size of their own; the picture's fit waits until they close.
         guard !model.showsOnboarding, let shape = pictureShape else { return [] }
         let width = min(model.naturalSize?.width ?? 4000, 1200)
-        return [shape, (width / 40).rounded()]
+        return [shape, (width / 40).rounded(), model.isCropping ? 1 : 0]
     }
 
     /// The window's colours, taken from the backdrop in use.
@@ -43,7 +45,11 @@ struct ContentView: View {
                     .transition(.opacity)
             } else if let preview = model.preview {
                 VStack(spacing: 0) {
-                    EditorCanvas(preview: preview, dropTargeted: dropTargeted) { canvasSize = $0 }
+                    if model.isCropping {
+                        CropCanvas { canvasSize = $0 }
+                    } else {
+                        EditorCanvas(preview: preview, dropTargeted: dropTargeted) { canvasSize = $0 }
+                    }
                     SettingsPanel()
                 }
                 .transition(.opacity)
@@ -59,7 +65,11 @@ struct ContentView: View {
         }
         .background(theme.bench.ignoresSafeArea())
         .overlay(alignment: .top) {
-            if let notice = model.notice {
+            if let notice = model.notice, let action = model.noticeAction {
+                ActionNotice(text: notice, button: action.title, help: action.help, action: action.run)
+                    .padding(.top, 10)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            } else if let notice = model.notice {
                 Text(notice)
                     .font(.callout.weight(.medium))
                     .padding(.horizontal, 14)
@@ -68,7 +78,9 @@ struct ContentView: View {
                     .padding(.top, 10)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             } else if !History.shared.discarded.isEmpty {
-                UndoNotice(count: History.shared.discarded.count) { model.undoDelete() }
+                let count = History.shared.discarded.count
+                ActionNotice(text: count == 1 ? "Screenshot deleted" : "\(count) screenshots deleted", button: "Undo",
+                             help: count == 1 ? "Bring it back (⌘Z)" : "Bring back the last one (⌘Z)") { model.undoDelete() }
                     .padding(.top, 10)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
@@ -147,14 +159,15 @@ struct ContentView: View {
                     settings: { model.showSettings() })
     }
 
-    /// The editor's title bar: Save, Copy and Close as three tabs in one glass capsule in the
+    /// The editor's title bar: Save, Copy, Share and Close as tabs in one glass capsule in the
     /// corner (see `PictureTabs`). Capture, Paste and Settings are in the menus and on their
     /// shortcuts: up here they made the bar "too much" (Ben, 18 Dec 2026, after three rounds).
     private var editorPill: some View {
         // Escape closes the picture too, unless Settings is open and wants the key itself.
         PictureTabs(hasPicture: model.shot != nil, saveHelp: Preferences.shared.saveHelp,
                     escapeCloses: !Preferences.shared.isShowing,
-                    save: { model.save() }, copy: { model.copy() }, close: { model.closePicture() })
+                    save: { model.save() }, copy: { model.copy() }, share: { $0.open(ShareMenu.menu(for: nil)) },
+                    close: { model.closePicture() })
     }
 
     /// A title bar item that draws itself, with none of the toolbar's own glass behind it.
@@ -210,22 +223,24 @@ struct ContentView: View {
         }
         guard !Task.isCancelled, canvasSize.width >= 1,
               let window = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible }) else { return }
-        WindowFit.apply(to: window, aspect: shape, canvas: canvasSize, natural: model.naturalSize)
+        WindowFit.apply(to: window, aspect: shape, canvas: canvasSize, natural: model.naturalSize, roomy: model.isCropping)
     }
 }
 
-/// Says a screenshot was deleted and offers it back, for as long as that is possible.
-private struct UndoNotice: View {
-    let count: Int
-    let undo: () -> Void
+/// A notice with something to press: a deleted screenshot offered back, or a sign-in to cancel.
+private struct ActionNotice: View {
+    let text: String
+    let button: String
+    let help: String
+    let action: () -> Void
     @State private var hovered = false
 
     var body: some View {
         HStack(spacing: 10) {
-            Text(count == 1 ? "Screenshot deleted" : "\(count) screenshots deleted")
+            Text(text)
                 .monospacedDigit()
-            Button(action: undo) {
-                Text("Undo")
+            Button(action: action) {
+                Text(button)
                     .fontWeight(.semibold)
                     .padding(.horizontal, 10)
                     .frame(height: 24)
@@ -236,7 +251,7 @@ private struct UndoNotice: View {
             .chromeFocusRing(Capsule())
             .onHover { hovered = $0 }
             .animation(.easeInOut(duration: hovered ? 0.18 : 0.3), value: hovered)
-            .tip(count == 1 ? "Bring it back (⌘Z)" : "Bring back the last one (⌘Z)")
+            .tip(help)
         }
         .font(.callout.weight(.medium))
         .padding(.leading, 14)
@@ -469,7 +484,7 @@ private struct WaitingTabs: View {
     }
 }
 
-/// The editor's title bar buttons: Save, Copy and Close as three tabs in one glass capsule, with
+/// The editor's title bar buttons: Save, Copy, Share and Close as tabs in one glass capsule, with
 /// one filled pill between them. Only the tab under the pill shows its word; the others are
 /// icons. The pill rests on Copy, which is how nearly every screenshot ends, and slides under
 /// whichever tab the pointer is on, so the tab about to be pressed is always the one that is lit
@@ -480,9 +495,11 @@ private struct PictureTabs: View {
     let escapeCloses: Bool
     let save: () -> Void
     let copy: () -> Void
+    let share: (MenuAnchor.Place) -> Void
     let close: () -> Void
 
-    private enum Tab { case save, copy, close }
+    private enum Tab { case save, copy, share, close }
+    @State private var underShare = MenuAnchor.Place()
 
     @State private var hovered: Tab?
     @Namespace private var pill
@@ -499,6 +516,9 @@ private struct PictureTabs: View {
                 .disabled(!hasPicture)
             tab(.copy, "Copy", "doc.on.doc", help: "Copy the finished picture to the clipboard (⌘C)", action: copy)
                 .disabled(!hasPicture)
+            tab(.share, "Share", "square.and.arrow.up", help: "Share it as a link, or with AirDrop, Messages or Mail") { share(underShare) }
+                .background(MenuAnchor(place: underShare))
+                .disabled(!hasPicture)
             tab(.close, "Close", "xmark",
                 help: "Close this picture and go back to the start (Esc). It stays in History.", action: close)
                 .keyboardShortcut(escapeCloses ? KeyboardShortcut.cancelAction : nil)
@@ -513,12 +533,13 @@ private struct PictureTabs: View {
                      action: @escaping () -> Void) -> some View {
         let isLit = lit == tab
         let usable = hasPicture || tab == .close
-        // Each tab lights up in a colour of its own: Save green, Copy blue, Close red
-        // (Ben, 22 Dec 2026).
+        // Each tab lights up in a colour of its own: Save green, Copy blue, Share violet,
+        // Close red (Ben, 22 Dec 2026).
         let coloured = usable
         let colour: Color = switch tab {
         case .save: Theme.save
         case .copy: Theme.copy
+        case .share: Theme.share
         case .close: Theme.close
         }
         return Button(action: action) {

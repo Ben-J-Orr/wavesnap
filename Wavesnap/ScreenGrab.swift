@@ -195,12 +195,33 @@ enum ScreenGrab {
 
     /// With `snapToWindow`, a selection drawn around a window gives a picture of just that window.
     @MainActor
-    static func image(of selection: ScreenSelection, snapToWindow: Bool) async throws -> CGImage {
+    static func shot(of selection: ScreenSelection, snapToWindow: Bool, keepingScreen: Bool) async throws -> Shot {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == selection.displayID }) else {
             throw DisplayUnavailable()
         }
         let ours = content.applications.filter { $0.bundleIdentifier == Bundle.main.bundleIdentifier }
+        let everything = SCContentFilter(display: display, excludingApplications: ours, exceptingWindows: [])
+        let scale = selection.scale, dpi = 72 * Double(scale)
+        func pixels(_ rect: CGRect) -> CGRect {
+            CGRect(x: (rect.minX * scale).rounded(), y: (rect.minY * scale).rounded(),
+                   width: (rect.width * scale).rounded(), height: (rect.height * scale).rounded())
+        }
+
+        // The whole screen comes first and the selection is cut out of it, so the two match. It
+        // stays behind the screenshot, which can then be cropped again, wider too.
+        var screen: CGImage?
+        if keepingScreen {
+            let configuration = SCStreamConfiguration()
+            configuration.width = Int((display.frame.width * scale).rounded())
+            configuration.height = Int((display.frame.height * scale).rounded())
+            configuration.showsCursor = false
+            configuration.captureResolution = .best
+            screen = try? await SCScreenshotManager.captureImage(contentFilter: everything, configuration: configuration)
+        }
+        func surround(_ rect: CGRect) -> Shot.Surround? {
+            screen.map { Shot.Surround(image: $0, place: Shot.Place(area: pixels(rect), isScreen: true)) }
+        }
 
         if snapToWindow, let window = surroundedWindow(selection, on: display, in: content) {
             let configuration = SCStreamConfiguration()
@@ -214,11 +235,14 @@ enum ScreenGrab {
             let filter = SCContentFilter(desktopIndependentWindow: window)
             if let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration),
                !Pixels.isBlank(image) {
-                return image
+                let frame = window.frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+                return Shot(image: image, dpi: dpi, surround: surround(frame))
             }
             // Fall through to the plain rectangle if the window couldn't be captured on its own.
         }
-        let filter = SCContentFilter(display: display, excludingApplications: ours, exceptingWindows: [])
+        if let part = screen?.cropping(to: pixels(selection.rect)) {
+            return Shot(image: part, dpi: dpi, surround: surround(selection.rect))
+        }
 
         let configuration = SCStreamConfiguration()
         configuration.sourceRect = selection.rect
@@ -226,7 +250,7 @@ enum ScreenGrab {
         configuration.height = Int((selection.rect.height * selection.scale).rounded())
         configuration.showsCursor = false
         configuration.captureResolution = .best
-        return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        return Shot(image: try await SCScreenshotManager.captureImage(contentFilter: everything, configuration: configuration), dpi: dpi)
     }
 
     /// The window the selection was drawn around, if there is one (see `WindowSnap`).

@@ -19,7 +19,41 @@ enum Composer {
         return (Int(w.rounded()), Int(h.rounded()))
     }
 
-    static func render(shot: CGImage, look: Look) -> CGImage? {
+    /// Where the screenshot lies in the finished picture, from its top left.
+    static func shotRect(for shot: CGImage, look: Look) -> CGRect {
+        let (width, height) = canvasSize(for: shot, look: look)
+        let below = ((CGFloat(height) - CGFloat(shot.height)) / 2).rounded()
+        return CGRect(x: ((CGFloat(width) - CGFloat(shot.width)) / 2).rounded(),
+                      y: CGFloat(height) - CGFloat(shot.height) - below,
+                      width: CGFloat(shot.width), height: CGFloat(shot.height))
+    }
+
+    static func render(shot: CGImage, look: Look, marking: Marking = Marking()) -> CGImage? {
+        dress(shot: shot, look: look).map(marking.applied).map { sized($0, for: look.ratio) }
+    }
+
+    /// For a site with a size of its own, the finished picture in exactly that size.
+    private static func sized(_ picture: CGImage, for ratio: Ratio) -> CGImage {
+        guard let size = ratio.pixels, let context = CGContext(
+            data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0, space: Pixels.sRGB,
+            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return picture }
+        context.interpolationQuality = .high
+        context.draw(picture, in: CGRect(origin: .zero, size: size))
+        return context.makeImage() ?? picture
+    }
+
+    /// Fills `rect` with a picture, cutting off what doesn't fit.
+    private static func fill(_ rect: CGRect, with picture: CGImage, in context: CGContext) {
+        let w = CGFloat(picture.width), h = CGFloat(picture.height), scale = max(rect.width / w, rect.height / h)
+        context.saveGState()
+        context.interpolationQuality = .high
+        context.clip(to: rect)
+        context.draw(picture, in: CGRect(x: rect.midX - w * scale / 2, y: rect.midY - h * scale / 2, width: w * scale, height: h * scale))
+        context.restoreGState()
+    }
+
+    /// The finished picture before anything is drawn on it.
+    static func dress(shot: CGImage, look: Look) -> Dressed? {
         let sw = CGFloat(shot.width), sh = CGFloat(shot.height)
         let ref = (sw * sh).squareRoot()
         let (width, height) = canvasSize(for: shot, look: look)
@@ -33,7 +67,13 @@ enum Composer {
         let waveWidth = min(width, maxSide), waveHeight = min(height, maxSide)
         let uniforms = look.uniforms(width: waveWidth, height: waveHeight,
                                      grainCell: Float(max(1, ref / 1100)))
-        if let waves = WaveRenderer.shared?.image(width: waveWidth, height: waveHeight, uniforms: uniforms) {
+        if look.style == .plain {
+            let colour = look.palette.glow
+            ctx.setFillColor(CGColor(srgbRed: CGFloat(colour.x), green: CGFloat(colour.y), blue: CGFloat(colour.z), alpha: 1))
+            ctx.fill(canvas)
+        } else if look.style == .picture, let picture = KeptPictures.shared.backdrop(look.picture, blur: look.blur) {
+            fill(canvas, with: picture, in: ctx)
+        } else if let waves = WaveRenderer.shared?.image(width: waveWidth, height: waveHeight, uniforms: uniforms) {
             ctx.draw(waves, in: canvas)
         } else {
             ctx.setFillColor(look.palette.baseColor)
@@ -83,7 +123,8 @@ enum Composer {
         ctx.setLineWidth(line)
         ctx.strokePath()
 
-        return ctx.makeImage()
+        look.watermark.draw(in: ctx, canvas: canvas, shot: rect)
+        return ctx.makeImage().map { Dressed(picture: $0, shot: shotRect(for: shot, look: look), corner: radius) }
     }
 }
 
@@ -121,11 +162,20 @@ enum Pixels {
         return Shot(image: image, dpi: max(dpi, 72))
     }
 
-    static func png(_ image: CGImage, dpi: Double) -> Data? {
+    static func png(_ image: CGImage, dpi: Double) -> Data? { encode(image, dpi: dpi, as: .png) }
+
+    /// What a picture's data says it is, for sending it somewhere.
+    static func mime(of data: Data) -> String {
+        if data.starts(with: [0xFF, 0xD8]) { return "image/jpeg" }
+        return data.dropFirst(4).starts(with: Array("ftyp".utf8)) ? "image/heic" : "image/png"
+    }
+
+    static func encode(_ image: CGImage, dpi: Double, as kind: FileKind, quality: Double = 0.86) -> Data? {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
-            data, UTType.png.identifier as CFString, 1, nil) else { return nil }
-        let properties = [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi]
+            data, kind.type.identifier as CFString, 1, nil) else { return nil }
+        var properties = [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi]
+        if kind != .png { properties[kCGImageDestinationLossyCompressionQuality] = quality }
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         return CGImageDestinationFinalize(destination) ? data as Data : nil
     }

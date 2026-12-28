@@ -37,10 +37,13 @@ final class History {
     private var pictureChanges = 0
 
     /// Pictures whose files aren't on disk yet. They are let go once the files land.
-    @ObservationIgnored private var originals: [UUID: Shot] = [:]
+    @ObservationIgnored private var originals: [UUID: (shot: Shot, version: Int)] = [:]
     @ObservationIgnored private var finished: [UUID: (image: CGImage, version: Int)] = [:]
     /// Resolution of each entry's original, reused for its finished picture. Also the set of known entries.
     @ObservationIgnored private var dpi: [UUID: Double] = [:]
+    /// What was drawn on each screenshot, and where it was cut from its surroundings.
+    @ObservationIgnored private var marks: [UUID: [Mark]] = [:]
+    @ObservationIgnored private var places: [UUID: Shot.Place] = [:]
     @ObservationIgnored private var thumbnails: [UUID: [Int: CGImage]] = [:]
     @ObservationIgnored private var version = 0
 
@@ -72,6 +75,8 @@ final class History {
         entries = kept.map(\.entry)
         for stored in kept {
             dpi[stored.entry.id] = stored.dpi
+            marks[stored.entry.id] = stored.marks
+            places[stored.entry.id] = stored.place
             ledger.expect(stored.entry.id, version: 0)
         }
 
@@ -92,17 +97,11 @@ final class History {
     func record(original: Shot, finished picture: CGImage) -> Entry? {
         let entry = Entry(id: UUID(), date: Date(), width: original.image.width, height: original.image.height)
         let id = entry.id
-        originals[id] = original
         dpi[id] = original.dpi
         entries.insert(entry, at: 0)
 
         ledger.expect(id, version: 0)
-        disk.async { [files, ledger] in
-            guard ledger.isKnown(id) else { return }
-            if files.write(Pixels.png(original.image, dpi: original.dpi), to: files.name(id, .original)) {
-                ledger.landed(original: id)
-            }
-        }
+        store(original, for: id, withSurround: true)
         store(picture, for: id)
 
         let dropped = entries.dropFirst(Self.limit).map(\.id)
@@ -113,6 +112,26 @@ final class History {
         return entry
     }
 
+    /// Keeps a new crop of an entry's screenshot and what is drawn on it. Returns the entry with
+    /// its new size.
+    @discardableResult
+    func revise(_ entry: Entry, original: Shot, marks drawn: [Mark]) -> Entry {
+        let id = entry.id
+        guard dpi[id] != nil else { return entry }
+        marks[id] = drawn.isEmpty ? nil : drawn
+        var revised = entry
+        if original.surround?.place != places[id] {
+            // The first crop of a picture that came without surroundings: the picture is them.
+            store(original, for: id, withSurround: places[id] == nil)
+            revised = Entry(id: id, date: entry.date, width: original.image.width, height: original.image.height)
+            if let index = entries.firstIndex(where: { $0.id == id }) { entries[index] = revised }
+        }
+        saveIndex()
+        return revised
+    }
+
+    func marks(for entry: Entry) -> [Mark] { marks[entry.id] ?? [] }
+
     /// Replaces an entry's finished picture, after the look was changed.
     func update(_ entry: Entry, finished picture: CGImage) {
         guard dpi[entry.id] != nil else { return }
@@ -122,8 +141,12 @@ final class History {
 
     func original(for entry: Entry) -> Shot? {
         guard dpi[entry.id] != nil else { return nil }
-        if let waiting = originals[entry.id] { return waiting }
-        return files.data(entry.id, .original).flatMap { Pixels.shot(from: $0) }
+        if let waiting = originals[entry.id] { return waiting.shot }
+        guard var shot = files.data(entry.id, .original).flatMap({ Pixels.shot(from: $0) }) else { return nil }
+        if let place = places[entry.id], let around = files.data(entry.id, .surround).flatMap(Self.image(from:)) {
+            shot.surround = Shot.Surround(image: around, place: place)
+        }
+        return shot
     }
 
     /// The finished picture as PNG data, ready for the clipboard or a file.
@@ -158,7 +181,7 @@ final class History {
 
     /// Takes an entry out of the list but keeps its pictures until `settle`, so it can come back.
     func discard(_ entry: Entry) {
-        guard entries.contains(entry) else { return }
+        guard entries.contains(where: { $0.id == entry.id }) else { return }
         entries.removeAll { $0.id == entry.id }
         discarded.append(entry)
         saveIndex()
@@ -228,6 +251,25 @@ final class History {
 
     // MARK: Private
 
+    private func store(_ original: Shot, for id: UUID, withSurround: Bool) {
+        version += 1
+        let version = version
+        originals[id] = (original, version)
+        places[id] = original.surround?.place
+        disk.async { [files, ledger] in
+            guard ledger.isKnown(id) else { return }
+            if withSurround, let around = original.surround {
+                _ = files.write(Pixels.png(around.image, dpi: original.dpi), to: files.name(id, .surround))
+            }
+            if files.write(Pixels.png(original.image, dpi: original.dpi), to: files.name(id, .original)) {
+                ledger.landed(original: id, version: version)
+            }
+        }
+        disk.async { [weak self] in
+            Task { @MainActor in self?.release() }
+        }
+    }
+
     private func store(_ picture: CGImage, for id: UUID) {
         guard let resolution = dpi[id] else { return }
         version += 1
@@ -255,7 +297,7 @@ final class History {
     /// written stays, so the entry keeps working until the app quits.
     private func release() {
         let landed = ledger.takeLanded()
-        for id in landed.originals { originals[id] = nil }
+        for (id, version) in landed.originals where originals[id]?.version == version { originals[id] = nil }
         for (id, version) in landed.finished where finished[id]?.version == version { finished[id] = nil }
     }
 
@@ -264,6 +306,8 @@ final class History {
             originals[id] = nil
             finished[id] = nil
             dpi[id] = nil
+            marks[id] = nil
+            places[id] = nil
             thumbnails[id] = nil
         }
         ledger.forget(ids)
@@ -279,7 +323,7 @@ final class History {
     }
 
     private func saveIndex() {
-        let stored = entries.map { Stored(entry: $0, dpi: dpi[$0.id] ?? 144) }
+        let stored = entries.map { Stored(entry: $0, dpi: dpi[$0.id] ?? 144, marks: marks[$0.id], place: places[$0.id]) }
         disk.async { [files] in
             _ = files.write(try? JSONEncoder().encode(stored), to: Files.indexName)
         }
@@ -295,11 +339,14 @@ final class History {
     private struct Stored: Codable {
         let entry: Entry
         let dpi: Double
+        // Missing in lists written before there were any.
+        var marks: [Mark]?
+        var place: Shot.Place?
     }
 
     /// Where things live inside the history folder. Used from the disk queue.
     private struct Files: Sendable {
-        enum Kind: String, CaseIterable { case original, finished, small }
+        enum Kind: String, CaseIterable { case original, finished, small, surround }
 
         static let indexName = "index.json"
         let directory: URL
@@ -345,7 +392,7 @@ final class History {
         private let lock = NSLock()
         /// The newest finished picture asked for, per entry still in the history.
         private var wanted: [UUID: Int] = [:]
-        private var originals: Set<UUID> = []
+        private var originals: [UUID: Int] = [:]
         private var finished: [UUID: Int] = [:]
 
         func expect(_ id: UUID, version: Int) { lock.withLock { wanted[id] = version } }
@@ -353,12 +400,12 @@ final class History {
         func isKnown(_ id: UUID) -> Bool { lock.withLock { wanted[id] != nil } }
         func wants(_ id: UUID, version: Int) -> Bool { lock.withLock { wanted[id] == version } }
 
-        func landed(original id: UUID) { lock.withLock { _ = originals.insert(id) } }
+        func landed(original id: UUID, version: Int) { lock.withLock { originals[id] = version } }
         func landed(finished id: UUID, version: Int) { lock.withLock { finished[id] = version } }
 
-        func takeLanded() -> (originals: Set<UUID>, finished: [UUID: Int]) {
+        func takeLanded() -> (originals: [UUID: Int], finished: [UUID: Int]) {
             lock.withLock {
-                defer { originals = []; finished = [:] }
+                defer { originals = [:]; finished = [:] }
                 return (originals, finished)
             }
         }

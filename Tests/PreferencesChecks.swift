@@ -10,7 +10,7 @@ func runPreferencesChecks() {
 
     let suite = "wavesnap-tests-\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { forgetDefaults(suite) }
 
     let fresh = Preferences(defaults: defaults)
     check(fresh.playsSound, "the capture sound is on to begin with")

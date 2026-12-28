@@ -14,9 +14,10 @@ enum WindowFit {
     /// How big to show a picture of the given shape (width ÷ height) without going past `limit`,
     /// and never bigger than the picture really is (`natural`, in points): a small screenshot
     /// stays small instead of being blown up to fill the window.
-    static func pictureSize(aspect: Double, limit: CGSize, natural: CGSize? = nil) -> CGSize {
+    static func pictureSize(aspect: Double, limit: CGSize, natural: CGSize? = nil, roomy: Bool = false) -> CGSize {
         let aspect = min(max(aspect, 0.05), 20)
-        var width = (area * aspect).squareRoot()
+        // Twice the room for cropping, where a small part of a whole screen has to be got hold of.
+        var width = (area * (roomy ? 2 : 1) * aspect).squareRoot()
         var height = width / aspect
         if let natural, natural.width >= 1, width > natural.width {
             width = natural.width
@@ -36,7 +37,7 @@ enum WindowFit {
     /// Resizes `window` so the part that shows the picture, currently `canvas` points, hugs a
     /// picture of the given shape. The window keeps its top edge and stays on its screen.
     @MainActor
-    static func apply(to window: NSWindow, aspect: Double, canvas: CGSize, natural: CGSize? = nil) {
+    static func apply(to window: NSWindow, aspect: Double, canvas: CGSize, natural: CGSize? = nil, roomy: Bool = false) {
         guard !window.styleMask.contains(.fullScreen), window.isVisible,
               let screen = window.screen ?? NSScreen.main else { return }
         let room = screen.visibleFrame.insetBy(dx: 16, dy: 12)
@@ -47,7 +48,7 @@ enum WindowFit {
         let picture = pictureSize(aspect: aspect,
                                   limit: CGSize(width: min(room.width - extra.width, widest),
                                                 height: room.height - extra.height),
-                                  natural: natural)
+                                  natural: natural, roomy: roomy)
 
         let smallest = window.frameRect(forContentRect: CGRect(origin: .zero, size: window.contentMinSize)).size
         let size = CGSize(width: max(picture.width + extra.width, smallest.width, window.minSize.width),

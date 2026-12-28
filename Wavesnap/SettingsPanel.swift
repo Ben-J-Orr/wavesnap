@@ -3,15 +3,7 @@ import SwiftUI
 /// The strip under the picture: a row of text tabs, and the controls for the open tab.
 struct SettingsPanel: View {
     @Environment(\.theme) private var theme
-    @State private var tab = Tab.backdrop
-
-    enum Tab: String, CaseIterable, Identifiable {
-        case backdrop = "Backdrop"
-        case frame = "Frame"
-        case shape = "Shape"
-
-        var id: String { rawValue }
-    }
+    @Environment(AppModel.self) private var model
 
     /// Every tab gets the same height, so the picture doesn't move when the tab changes.
     /// With the tab row (40) and the line under it (1) and the gap under the controls the strip is 161 points tall.
@@ -21,8 +13,11 @@ struct SettingsPanel: View {
     static let inset: CGFloat = 24
 
     var body: some View {
+        @Bindable var model = model
+        let tab = model.editing.tab
+
         VStack(alignment: .leading, spacing: 0) {
-            TabStrip(selection: $tab)
+            TabStrip(selection: $model.editing.tab)
                 .padding(.horizontal, Self.inset - TabStrip.labelInset)
             Rectangle().fill(.white.opacity(0.07)).frame(height: 1)
 
@@ -34,6 +29,9 @@ struct SettingsPanel: View {
                 case .backdrop: BackdropControls()
                 case .frame: FrameControls()
                 case .shape: ShapeControls()
+                case .crop: CropControls()
+                case .markUp: MarkUpControls()
+                case .looks: MyLooksControls()
                 }
             }
             .padding(.horizontal, Self.inset)
@@ -52,8 +50,8 @@ struct SettingsPanel: View {
 /// underline that slides to the open one.
 private struct TabStrip: View {
     @Environment(\.theme) private var theme
-    @Binding var selection: SettingsPanel.Tab
-    @State private var hovered: SettingsPanel.Tab?
+    @Binding var selection: EditorTab
+    @State private var hovered: EditorTab?
     @Namespace private var namespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -61,7 +59,7 @@ private struct TabStrip: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(SettingsPanel.Tab.allCases) { tab in
+            ForEach(EditorTab.allCases) { tab in
                 Button {
                     withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) { selection = tab }
                 } label: {
@@ -121,10 +119,14 @@ private struct BackdropControls: View {
                     .padding(.bottom, 17)       // level with the thumbnails, not with their names
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal) {
-                        HStack(spacing: 6) {
-                            ForEach(BackdropStyle.allCases) { style in
-                                StyleTile(style: style, palette: model.look.palette,
+                        HStack(spacing: 2) {
+                            ForEach(BackdropStyle.choices) { style in
+                                StyleTile(style: style, palette: model.look.palette, picture: model.look.picture,
                                           selected: style == model.look.style) {
+                                    if style == .picture, model.look.picture == nil || model.look.style == .picture {
+                                        model.chooseBackdropPicture()
+                                        return
+                                    }
                                     // As with the colours: picking the one that's showing re-rolls it.
                                     if model.look.style == style {
                                         model.look.shuffleWaves()
@@ -147,17 +149,36 @@ private struct BackdropControls: View {
 
                 PanelDivider()
                     .padding(.bottom, 17)
-                AmountSlider(name: "Size", value: $model.look.size, standard: Look.standardSize,
-                             reading: { _ in Self.times(model.look.zoom) },
-                             spoken: { _ in Self.times(model.look.zoom, spoken: true) })
-                    .frame(width: 132)
-                    .padding(.bottom, 14)
-                    .tip("How big the backdrop's pattern is drawn. Larger is calmer, and suits small screenshots. Double-click to reset.")
+                if model.look.style == .picture {
+                    AmountSlider(name: "Blur", value: $model.look.blur, standard: 0)
+                        .frame(width: 112)
+                        .padding(.bottom, 14)
+                        .tip("How blurred the picture behind the screenshot is. Double-click for none.")
+                } else {
+                    AmountSlider(name: "Size", value: $model.look.size, standard: Look.standardSize,
+                                 reading: { _ in Self.times(model.look.zoom) },
+                                 spoken: { _ in Self.times(model.look.zoom, spoken: true) })
+                        .frame(width: 112)
+                        .padding(.bottom, 14)
+                        .disabled(!model.look.style.hasPattern)
+                        .opacity(model.look.style.hasPattern ? 1 : 0.35)
+                        .tip("How big the backdrop's pattern is drawn. Larger is calmer, and suits small screenshots. Double-click to reset.")
+                }
             }
 
+            if model.look.style == .picture {
+                HStack(spacing: 12) {
+                    RowLabel("Picture")
+                    Button { model.chooseBackdropPicture() } label: { Label("Choose another…", systemImage: "photo") }
+                        .buttonStyle(ChipButtonStyle())
+                        .chromeFocusRing(ChipButtonStyle.outline)
+                        .tip("Use a different picture as the backdrop")
+                }
+                .frame(height: 32)
+            } else {
             HStack(spacing: 12) {
                 RowLabel("Colour")
-                HStack(spacing: 4) {
+                HStack(spacing: 2) {
                     ForEach(Palette.all) { palette in
                         Swatch(palette: palette, style: model.look.style,
                                selected: palette == model.look.palette) {
@@ -169,6 +190,7 @@ private struct BackdropControls: View {
                             }
                         }
                     }
+                    OwnSwatch()
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Backdrop colour")
@@ -183,9 +205,10 @@ private struct BackdropControls: View {
                 .tip("A different colour and pattern in the same style (⌘R)")
                 .accessibilityLabel("Shuffle backdrop")
 
-                Toggle("Shuffle on every screenshot", isOn: $model.shufflesEachShot)
+                Toggle("Shuffle every time", isOn: $model.shufflesEachShot)
                     .toggleStyle(CheckToggleStyle())
-                    .tip("Each new screenshot gets a different colour and pattern")
+                    .tip("Each new screenshot gets a different colour and pattern. A colour you picked yourself and your saved looks stay as they are.")
+            }
             }
         }
     }
@@ -206,16 +229,25 @@ private extension BackdropControls {
 private enum BackdropThumbnails {
     private struct Key: Hashable {
         let style: BackdropStyle
-        let palette: String
+        let palette: Palette
+        let picture: String?
         let width: Int
         let height: Int
     }
 
     private static var cache: [Key: CGImage] = [:]
 
-    static func image(style: BackdropStyle, palette: Palette, width: Int, height: Int) -> CGImage? {
-        let key = Key(style: style, palette: palette.id, width: width, height: height)
+    static func image(style: BackdropStyle, palette: Palette, picture: String? = nil, width: Int, height: Int) -> CGImage? {
+        guard style != .plain else { return nil }       // its colour is all there is to show
+        let key = Key(style: style, palette: palette, picture: picture, width: width, height: height)
         if let cached = cache[key] { return cached }
+        if style == .picture {
+            let small = KeptPictures.shared.image(picture).map { Pixels.downscaled($0, maxSide: CGFloat(width) * 2) }
+            cache[key] = small
+            return small
+        }
+        // Dragging round the colour picker goes through a great many colours.
+        if cache.count > 400 { cache = [:] }
         guard let renderer = WaveRenderer.shared else { return nil }
         var look = Look()
         look.style = style
@@ -237,6 +269,7 @@ private struct StyleTile: View {
     @Environment(\.theme) private var theme
     let style: BackdropStyle
     let palette: Palette
+    let picture: String?
     let selected: Bool
     let action: () -> Void
     @State private var hovered = false
@@ -245,15 +278,21 @@ private struct StyleTile: View {
         Button(action: action) {
             VStack(spacing: 3) {
                 Group {
-                    if let thumbnail = BackdropThumbnails.image(style: style, palette: palette,
+                    if let thumbnail = BackdropThumbnails.image(style: style, palette: palette, picture: style == .picture ? picture : nil,
                                                                 width: 108, height: 56) {
                         Image(decorative: thumbnail, scale: 2)
                             .resizable()
+                            .aspectRatio(contentMode: .fill)
+                    } else if style == .picture {
+                        Image(systemName: "photo.badge.plus")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(.white.opacity(0.08))
                     } else {
                         palette.glowColor
                     }
                 }
-                .frame(width: 54, height: 28)
+                .frame(width: 45, height: 28)
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -269,13 +308,14 @@ private struct StyleTile: View {
                     .foregroundStyle(selected || hovered ? .primary : .secondary)
                     .fixedSize()
             }
-            .frame(width: 60)
+            .frame(width: 51)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .chromeFocusRing(RoundedRectangle(cornerRadius: 9, style: .continuous), dx: 2, dy: 2)
-        .tip(selected ? "\(style.rawValue): click again for a new pattern" : "\(style.rawValue) backdrop")
+        .tip(style == .picture ? (selected ? "Click again to choose another picture" : "Your own picture as the backdrop")
+             : style == .plain ? "One flat colour" : selected ? "\(style.rawValue): click again for a new pattern" : "\(style.rawValue) backdrop")
         .accessibilityLabel("\(style.rawValue) style")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -327,18 +367,66 @@ private struct FrameControls: View {
     var body: some View {
         @Bindable var model = model
 
+        VStack(alignment: .leading, spacing: 9) {
         HStack(spacing: 20) {
-            AmountSlider(name: "Padding", value: $model.look.padding)
-                .tip("How much backdrop shows around the screenshot")
-            AmountSlider(name: "Corners", value: $model.look.corner)
-                .tip("How rounded the screenshot's corners are")
-            AmountSlider(name: "Shadow", value: $model.look.shadow)
-                .tip("How strong the shadow under the screenshot is")
+            AmountSlider(name: "Padding", value: $model.look.padding, typed: AmountSlider.Typing(pixels: model.pixelsAtFullPadding))
+                .tip("How much backdrop shows around the screenshot. Click the number to type one, such as 40 or 60px.")
+            AmountSlider(name: "Corners", value: $model.look.corner, typed: AmountSlider.Typing(pixels: model.pixelsAtFullCorner))
+                .tip("How rounded the screenshot's corners are. Click the number to type one, such as 20 or 12px.")
+            AmountSlider(name: "Shadow", value: $model.look.shadow, typed: AmountSlider.Typing())
+                .tip("How strong the shadow under the screenshot is. Click the number to type one.")
             PanelDivider()
             Toggle("Auto-balance", isOn: $model.look.balance)
                 .toggleStyle(CheckToggleStyle(detail: "Evens out the margins on plain backgrounds"))
                 .frame(width: 176, alignment: .leading)
                 .tip("On flat backgrounds, like a passage of text: evens out the margins and fades edges that cut through the content")
+        }
+            WatermarkRow()
+        }
+    }
+}
+
+/// Words or a logo in the margin of the finished picture.
+private struct WatermarkRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        let mark = model.look.watermark
+
+        HStack(spacing: 10) {
+            Toggle("Watermark", isOn: $model.look.watermark.isOn)
+                .toggleStyle(CheckToggleStyle())
+                .tip("Puts your name or logo in the margin of every picture")
+            Group {
+                TextField("Your name or @handle", text: $model.look.watermark.text)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 9)
+                    .frame(width: 176, height: 28)
+                    .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .accessibilityLabel("Watermark words")
+                Button { model.chooseLogo() } label: { Label(mark.logo == nil ? "Add logo…" : "Change logo…", systemImage: "photo") }
+                    .buttonStyle(ChipButtonStyle())
+                    .chromeFocusRing(ChipButtonStyle.outline)
+                    .tip("A picture beside the words, or instead of them")
+                if mark.logo != nil {
+                    Button { model.look.watermark.logo = nil; model.prunePictures() } label: { Label("Remove logo", systemImage: "xmark") }
+                        .buttonStyle(ChipButtonStyle())
+                        .labelStyle(.iconOnly)
+                        .chromeFocusRing(ChipButtonStyle.outline)
+                        .tip("Take the logo off")
+                }
+                Picker("Place", selection: $model.look.watermark.place) {
+                    ForEach(Watermark.Place.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
+                .tip("Where the watermark goes")
+            }
+            .disabled(!mark.isOn)
+            .opacity(mark.isOn ? 1 : 0.4)
         }
     }
 }
@@ -353,7 +441,29 @@ struct AmountSlider: View {
     var standard: Double?
     var reading: ((Double) -> String)?
     var spoken: ((Double) -> String)?
+    /// With this the number can be clicked and typed.
+    var typed: Typing?
     @FocusState private var focused: Bool
+    @FocusState private var entering: Bool
+    @State private var entry: String?
+
+    struct Typing {
+        /// How many pixels 100% comes to on this screenshot, for amounts typed in pixels.
+        var pixels: Double?
+
+        /// "35", "35%" or, where there are pixels to speak of, "40px". Nil if it isn't an amount.
+        func amount(_ text: String) -> Double? {
+            var text = text.lowercased().filter { !$0.isWhitespace }.replacingOccurrences(of: ",", with: ".")
+            var whole = 100.0
+            if text.hasSuffix("px") {
+                guard let pixels, pixels > 0 else { return nil }
+                text.removeLast(2)
+                whole = pixels
+            } else if text.hasSuffix("%") { text.removeLast() }
+            guard let number = Double(text), number.isFinite else { return nil }
+            return min(max(number / whole, 0), 1)
+        }
+    }
 
     private static let knob: CGFloat = 16
 
@@ -366,10 +476,26 @@ struct AmountSlider: View {
                     .foregroundStyle(.secondary)
                     .fixedSize()
                 Spacer(minLength: 0)
-                Text(reading?(value) ?? "\(percent)%")
-                    .fontWeight(.medium)
-                    .monospacedDigit()
-                    .fixedSize()
+                if typed != nil, entry != nil {
+                    TextField("", text: Binding { entry ?? "" } set: { entry = $0 })
+                        .textFieldStyle(.plain)
+                        .multilineTextAlignment(.trailing)
+                        .monospacedDigit()
+                        .frame(width: 48)
+                        .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 4).inset(by: -2))
+                        .focused($entering)
+                        .onAppear { entering = true }
+                        .onSubmit(enter)
+                        .onExitCommand { entry = nil }
+                        .onChange(of: entering) { was, now in if was, !now { enter() } }
+                } else {
+                    Text(reading?(value) ?? "\(percent)%")
+                        .fontWeight(.medium)
+                        .monospacedDigit()
+                        .fixedSize()
+                        .contentShape(Rectangle().inset(by: -4))
+                        .onTapGesture { if typed != nil { entry = "\(percent)" } }
+                }
             }
             .font(.system(size: 12))
             .accessibilityHidden(true)
@@ -432,10 +558,206 @@ struct AmountSlider: View {
         .frame(minWidth: 110, maxWidth: 200)
     }
 
+    private func enter() {
+        guard let text = entry else { return }
+        entry = nil
+        // Typed exactly, so not rounded to whole percents.
+        if let amount = typed?.amount(text), amount != value { value = amount }
+    }
+
     /// Whole percents only, so a tiny movement of the pointer doesn't redraw the picture.
     private func set(_ amount: Double) {
         let snapped = (min(max(amount, 0), 1) * 100).rounded() / 100
         if snapped != value { value = snapped }
+    }
+}
+
+// MARK: Crop
+
+private struct CropControls: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let around = model.shot?.croppable, let area = model.cropArea {
+            let everything = Int(area.width) >= around.image.width && Int(area.height) >= around.image.height
+            HStack(spacing: 20) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Drag the edges to crop")
+                        .font(.system(size: 13, weight: .medium))
+                    Text(around.place.isScreen
+                         ? "Pull them outwards to bring back more of your screen."
+                         : "The edges of this picture are as far as it goes.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Text(verbatim: "\(Int(area.width)) × \(Int(area.height))")
+                    .font(.system(size: 12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .tip("The size of the screenshot in pixels")
+                    .accessibilityLabel("Size: \(Int(area.width)) by \(Int(area.height)) pixels")
+                HStack(spacing: 8) {
+                    Button { model.cropToEverything() } label: {
+                        Label(around.place.isScreen ? "Whole screen" : "Whole picture", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                    .buttonStyle(ChipButtonStyle())
+                    .chromeFocusRing(ChipButtonStyle.outline)
+                    .disabled(everything)
+                    .tip("Takes the crop off")
+                    Button { model.editing.tab = .backdrop } label: { Label("Done", systemImage: "checkmark") }
+                        .buttonStyle(ChipButtonStyle())
+                        .chromeFocusRing(ChipButtonStyle.outline)
+                        .tip("Back to the finished picture (Esc)")
+                }
+            }
+        }
+    }
+}
+
+// MARK: Mark up
+
+private struct MarkUpControls: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let editing = model.editing
+
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 11) {
+                HStack(spacing: 2) {
+                    ForEach(Mark.Kind.allCases) { kind in
+                        ToolTile(kind: kind, selected: kind == editing.tool) { model.pick(kind) }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Tools")
+
+                PanelDivider()
+
+                HStack(spacing: 1) {
+                    ForEach(Mark.Colour.allCases) { colour in
+                        ColourDot(colour: colour, selected: colour == editing.colour) { model.pick(colour) }
+                    }
+                }
+                .disabled(editing.shownKind == .blur)
+                .opacity(editing.shownKind == .blur ? 0.35 : 1)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Colour")
+
+                PanelDivider()
+
+                AmountSlider(name: editing.shownKind == .blur ? "Strength" : "Size",
+                             value: Binding { editing.shownSize } set: { model.pick(size: $0) }, standard: Mark.standardSize)
+                    .disabled(editing.shownKind == .cover)
+                    .opacity(editing.shownKind == .cover ? 0.35 : 1)
+                    .tip("How big the marks are drawn. Double-click to reset.")
+            }
+
+            HStack(spacing: 8) {
+                chip("Hide private details", "eye.slash", "Finds and blurs email addresses, card numbers, IP addresses, passwords and keys. It all happens on this Mac.") {
+                    model.hidePrivateDetails()
+                }
+                chip("Copy text", "text.viewfinder", "Copies the words in the screenshot (⇧⌘C)") { model.copyText() }
+                Spacer(minLength: 0)
+                chip("Undo", "arrow.uturn.backward", "Undo (⌘Z)") { model.undo() }
+                    .disabled(model.undoName == nil)
+                chip("Clear marks", "trash", "Takes everything off the picture. Delete takes off just the selected mark.") { model.clearMarks() }
+                    .disabled(editing.marks.isEmpty)
+            }
+        }
+    }
+
+    private func chip(_ name: String, _ icon: String, _ tip: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(name, systemImage: icon) }
+            .buttonStyle(ChipButtonStyle())
+            .chromeFocusRing(ChipButtonStyle.outline)
+            .tip(tip)
+    }
+}
+
+private struct ToolTile: View {
+    @Environment(\.theme) private var theme
+    let kind: Mark.Kind
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(height: 18)
+                Text(kind.name)
+                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                    .fixedSize()
+            }
+            .foregroundStyle(selected || hovered ? .primary : .secondary)
+            .frame(width: 47, height: 46)
+            .background(.white.opacity(selected ? 0.1 : hovered ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(theme.accent.opacity(selected ? 1 : 0), lineWidth: 1.5)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .animation(.easeInOut(duration: hovered ? 0.18 : 0.3), value: hovered)
+        .chromeFocusRing(RoundedRectangle(cornerRadius: 10, style: .continuous), dx: 2, dy: 2)
+        .tip(help)
+        .accessibilityLabel(kind.name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var icon: String {
+        switch kind {
+        case .arrow: "arrow.up.right"
+        case .box: "rectangle"
+        case .circle: "circle"
+        case .text: "textformat"
+        case .blur: "drop.halffull"
+        case .cover: "rectangle.fill"
+        }
+    }
+
+    private var help: String {
+        switch kind {
+        case .arrow: "Drag on the picture; the point ends up where you let go"
+        case .box: "Drag a box around something"
+        case .circle: "Drag a circle around something"
+        case .text: "Click on the picture and type"
+        case .blur: "Drag over something to blur it for good in the finished picture"
+        case .cover: "Drag over something to cover it with a solid block"
+        }
+    }
+}
+
+private struct ColourDot: View {
+    @Environment(\.theme) private var theme
+    let colour: Mark.Colour
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Circle()
+                .fill(Color(cgColor: colour.cgColor))
+                .overlay(Circle().strokeBorder(.white.opacity(0.5), lineWidth: 1))
+                .frame(width: 16, height: 16)
+                .padding(4)
+                .overlay { Circle().strokeBorder(selected ? theme.accent : .white.opacity(hovered ? 0.35 : 0), lineWidth: 1.5) }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .chromeFocusRing(Circle(), dx: 2, dy: 2)
+        .tip(colour.name)
+        .accessibilityLabel(colour.name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -447,27 +769,32 @@ private struct ShapeControls: View {
     var body: some View {
         let ratio = model.look.ratio
 
-        HStack(spacing: 20) {
-            HStack(spacing: 6) {
-                ForEach(Ratio.allCases) { option in
-                    RatioTile(ratio: option, selected: option == ratio) { model.look.ratio = option }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                HStack(spacing: 6) {
+                    ForEach(Ratio.shapes) { option in
+                        RatioTile(ratio: option, selected: option == ratio) { model.look.ratio = option }
+                    }
+                }
+                PanelDivider()
+                HStack(spacing: 6) {
+                    ForEach(Ratio.social) { option in
+                        RatioTile(ratio: option, selected: option == ratio) { model.look.ratio = option }
+                    }
                 }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Shape of the finished picture")
 
-            PanelDivider()
-
-            VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(ratio.title)
                     .font(.system(size: 12, weight: .medium))
+                    .fixedSize()
                 Text(ratio.explanation)
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
             }
-            .frame(minWidth: 150, maxWidth: 300, alignment: .leading)
             .accessibilityElement(children: .combine)
         }
     }
@@ -481,13 +808,18 @@ private extension Ratio {
         case .photo: "Photo, 3:2"
         case .classic: "Classic, 4:3"
         case .square: "Square, 1:1"
+        case .instagram: "Instagram post, 1080 × 1350"
+        case .story: "Instagram story, 1080 × 1920"
+        case .linkedIn: "LinkedIn post, 1200 × 627"
+        case .x: "X post, 1600 × 900"
         }
     }
 
     var explanation: String {
         switch self {
         case .auto: "The finished picture follows the screenshot's own shape."
-        default: "The backdrop is extended until the finished picture is \(rawValue). The screenshot stays in the middle."
+        case .instagram, .story, .linkedIn, .x: "The finished picture is made in exactly that size."
+        default: "The backdrop is extended to that shape, with the screenshot in the middle."
         }
     }
 
@@ -498,6 +830,7 @@ private extension Ratio {
         case .photo: "3 to 2, photo"
         case .classic: "4 to 3, classic"
         case .square: "1 to 1, square"
+        case .instagram, .story, .linkedIn, .x: title.replacingOccurrences(of: "×", with: "by")
         }
     }
 }
@@ -515,12 +848,12 @@ private struct RatioTile: View {
             VStack(spacing: 5) {
                 outline
                 Text(ratio.rawValue)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: ratio.pixels == nil ? 12 : 11, weight: .medium))
                     .monospacedDigit()
                     .fixedSize()
             }
             .foregroundStyle(selected ? theme.onAccent : Color.white.opacity(hovered ? 1 : 0.8))
-            .frame(width: 58, height: 54)
+            .frame(width: ratio.pixels == nil ? 56 : 61, height: 54)
             .background(selected ? theme.accent : Color.white.opacity(hovered ? 0.14 : 0.07),
                         in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .contentShape(Rectangle())
@@ -646,7 +979,7 @@ struct HistoryControls: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("No screenshots yet")
                     .font(.system(size: 13, weight: .medium))
-                Text("Your recent screenshots will appear here. Click one to edit it again, or right-click it to copy or delete it.")
+                Text("Your recent screenshots will appear here. Click one to edit it again, or right-click it to copy, share or delete it.")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -676,6 +1009,7 @@ struct HistoryControls: View {
                             Button { model.reopen(entry) } label: {
                                 Label("Open in editor", systemImage: "slider.horizontal.3")
                             }
+                            Menu { ShareChoices(entry: entry) } label: { Label("Share", systemImage: "square.and.arrow.up") }
                             Divider()
                             Button(role: .destructive) { remove(entry) } label: {
                                 Label("Delete", systemImage: "trash")
@@ -768,7 +1102,7 @@ private struct HistoryTile: View {
         .onHover { hovered = $0 }
         .animation(.easeOut(duration: 0.14), value: hovered)
         .chromeFocusRing(RoundedRectangle(cornerRadius: 9, style: .continuous), dx: 3, dy: 3)
-        .tip("Click to edit, right-click to copy or delete (\(entry.width) × \(entry.height), \(entry.date.formatted(date: .abbreviated, time: .shortened)))")
+        .tip("Click to edit, right-click to copy, share or delete (\(entry.width) × \(entry.height), \(entry.date.formatted(date: .abbreviated, time: .shortened)))")
         .accessibilityLabel("Screenshot from \(entry.date.formatted(date: .abbreviated, time: .shortened))")
         .accessibilityHint("Opens it in the editor")
     }

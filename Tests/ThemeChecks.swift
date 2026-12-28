@@ -8,7 +8,7 @@ func runThemeChecks() {
 
     let themes = Palette.all.map { ($0, Theme(palette: $0)) }
 
-    for (name, colour) in [("Save", Theme.saveRGB), ("Copy", Theme.copyRGB), ("Close", Theme.closeRGB)] {
+    for (name, colour) in [("Save", Theme.saveRGB), ("Copy", Theme.copyRGB), ("Share", Theme.shareRGB), ("Close", Theme.closeRGB)] {
         check(Theme.contrast(SIMD3(1, 1, 1), colour) >= 4.5, "white words can be read on the \(name) tab")
     }
 

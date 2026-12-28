@@ -33,6 +33,11 @@ func check(_ condition: @autoclosure () -> Bool, _ name: String, _ detail: @auto
     }
 }
 
+/// Settings made for a check are forgotten afterwards. (`run.sh` clears the empty files left over.)
+func forgetDefaults(_ suite: String) {
+    UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+}
+
 func section(_ title: String) {
     print("• \(title)")
 }
@@ -359,7 +364,10 @@ do {
         let size = Composer.canvasSize(for: sample, look: look)
         let image = Composer.render(shot: sample, look: look)
         check(image != nil, "renders at \(ratio.rawValue)")
-        check(image?.width == size.width && image?.height == size.height, "\(ratio.rawValue) output matches the planned size")
+        // A size for a social site is reached by scaling the planned picture, so its shape has to match.
+        let planned = ratio.pixels.map { (width: Int($0.width), height: Int($0.height)) } ?? (width: size.width, height: size.height)
+        check(abs(Double(size.width) / Double(size.height) - Double(planned.width) / Double(planned.height)) < 0.005, "\(ratio.rawValue) isn't stretched")
+        check(image?.width == planned.width && image?.height == planned.height, "\(ratio.rawValue) output matches the planned size")
         check(size.width >= 800 && size.height >= 500, "\(ratio.rawValue) canvas contains the screenshot")
         if let value = ratio.value {
             check(abs(CGFloat(size.width) / CGFloat(size.height) - value) < 0.005, "\(ratio.rawValue) has the right proportions",
@@ -717,10 +725,12 @@ do {
 
 runStyleChecks()
 runHistoryChecks()
+runMarkChecks()
 runOnboardingChecks()
-MainActor.assumeIsolated { runPreferencesChecks() }
+MainActor.assumeIsolated { runPreferencesChecks(); runExportChecks() }
 runThemeChecks()
 runZoomChecks()
+runSharingChecks()
 
 // MARK: Result
 

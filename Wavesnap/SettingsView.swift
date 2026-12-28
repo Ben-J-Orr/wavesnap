@@ -59,9 +59,90 @@ struct SettingsView: View {
     @Environment(\.theme) private var theme
     @Environment(AppModel.self) private var model
     @State private var confirmsClear = false
+    @State private var confirmsStop = false
+    /// The account about to be disconnected while links made with it are still out there.
+    @State private var leaving: CloudService?
     /// Whether the settings have been scrolled away from the top.
     @State private var scrolled = false
     @State private var recorder = HotKeyRecorder()
+
+    /// The accounts pictures are shared with, and the links that are out there.
+    @ViewBuilder
+    private var sharingRows: some View {
+        let sharing = Sharing.shared
+        if sharing.services.isEmpty {
+            SettingsRow("Links aren't set up in this copy",
+                        "Wavesnap needs a Dropbox or Google key to make links. AirDrop, Messages and Mail work without one.") {
+                Button("Show me how") {
+                    NSWorkspace.shared.open(URL(string: "https://github.com/Ben-J-Orr/wavesnap#share-links")!)
+                }
+                .tip("Open the steps on GitHub")
+            }
+        }
+        ForEach(sharing.services) { service in
+            let account = sharing.accounts[service]
+            SettingsRow(service.name, sharing.signingIn == service ? "Sign in on the page that opened in your browser."
+                        : account.map { "Connected as \($0)" }
+                            ?? "Connect your own account to share pictures as links. Wavesnap only sees the pictures it puts there.") {
+                if sharing.signingIn == service {
+                    Button("Cancel") { sharing.cancelSignIn() }
+                        .tip("Stop signing in")
+                } else if account != nil {
+                    Button("Disconnect") {
+                        if sharing.links.contains(where: { $0.service == service }) { leaving = service }
+                        else { Task { await sharing.disconnect(service) } }
+                    }
+                    .tip("Sign Wavesnap out of \(service.name)")
+                } else {
+                    Button("Connect…") { model.connect(service) }
+                        .tip("Sign in to \(service.name) in your browser")
+                }
+            }
+        }
+        if !sharing.links.isEmpty {
+            SettingsRow(sharing.links.count == 1 ? "1 link shared" : "\(sharing.links.count) links shared",
+                        "Anyone who has a link can open its picture, even after you delete the screenshot here.") {
+                Button("Stop all…") { confirmsStop = true }
+                    .tip("Make every link stop working")
+            }
+        }
+    }
+
+    /// What saved files are and what they are called.
+    @ViewBuilder
+    private func fileRows(_ preferences: Preferences) -> some View {
+        @Bindable var preferences = preferences
+        SettingsRow("File type", "For pictures you save, drag out or share. Copying always gives a full-quality PNG.") {
+            Picker("File type", selection: $preferences.fileKind) {
+                ForEach(FileKind.allCases) { Text($0.title).tag($0) }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+        }
+        SettingsToggle("Save at half size",
+                       "Makes much smaller files. On a Retina screen they still look the size they were.",
+                       isOn: $preferences.halvesFiles)
+        SettingsRow("File name", preferences.fileName(look: "Waves")) {
+            HStack(spacing: 6) {
+                TextField("File name", text: $preferences.namePattern)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 8)
+                    .frame(width: 190, height: 24)
+                    .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .tip("{date}, {time} and {look} are filled in for each picture")
+                Menu("Add") {
+                    Button("Date") { preferences.namePattern += " {date}" }
+                    Button("Time") { preferences.namePattern += " {time}" }
+                    Button("Name of the look") { preferences.namePattern += " {look}" }
+                    Divider()
+                    Button("Back to the usual name") { preferences.namePattern = FileNames.standard }
+                }
+                .fixedSize()
+            }
+        }
+    }
 
     /// The title and the Done button, which stay put while the settings scroll under them.
     private func header(_ preferences: Preferences) -> some View {
@@ -163,6 +244,9 @@ struct SettingsView: View {
                         SettingsToggle("Save a copy automatically",
                                        "Every screenshot is also saved to the folder below.",
                                        isOn: $preferences.savesEveryCapture)
+                        SettingsToggle("Keep the rest of the screen too",
+                                       "Lets you crop a screenshot wider later. It stays on this Mac, in your history, and is never shared.",
+                                       isOn: $preferences.keepsWholeScreen)
                     }
 
                     SettingsSection("Saving") {
@@ -180,7 +264,10 @@ struct SettingsView: View {
                         SettingsToggle("Save without asking",
                                        "Save (⌘S) puts the file straight into that folder. Save As (⌥⌘S) still lets you choose a place.",
                                        isOn: $preferences.savesWithoutAsking)
+                        fileRows(preferences)
                     }
+
+                    SettingsSection("Sharing") { sharingRows }
 
                     SettingsSection("Look") {
                         SettingsToggle("New backdrop for every screenshot",
@@ -270,6 +357,19 @@ struct SettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(History.clearDetail)
+        }
+        .confirmationDialog("Stop sharing every link?", isPresented: $confirmsStop) {
+            Button("Stop Sharing", role: .destructive) { model.stopSharing(nil) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The links stop working for everyone who has them. Your screenshots here are not affected.")
+        }
+        .confirmationDialog("Disconnect \(leaving?.name ?? "")?", isPresented: Binding { leaving != nil } set: { if !$0 { leaving = nil } },
+                            presenting: leaving) { service in
+            Button("Disconnect") { Task { await Sharing.shared.disconnect(service) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { service in
+            Text("Links you have already shared keep working. To stop them, choose Stop all first.")
         }
     }
 }

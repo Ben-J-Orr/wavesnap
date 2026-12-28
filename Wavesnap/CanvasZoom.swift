@@ -47,6 +47,13 @@ struct CanvasZoom: Equatable {
         settle()
     }
 
+    /// Back to the whole picture. The sizes measured stay: the view only tells of them when they
+    /// change, so forgetting them would leave zooming dead until the window is next resized.
+    mutating func showAll() {
+        scale = 1
+        offset = .zero
+    }
+
     /// Changes the scale while the spot at `point` stays put under the pointer. With no point it
     /// is the middle of the window that stays.
     mutating func zoom(to wanted: Double, at point: CGPoint? = nil) {

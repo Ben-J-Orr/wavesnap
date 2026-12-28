@@ -16,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 swiftc -O -parse-as-library -swift-version 5 \
-    -target "$(uname -m)-apple-macos14.0" \
+    -target "$(uname -m)-apple-macos14.0" ${=WAVESNAP_FLAGS:-} \
     -o "$app/Contents/MacOS/Wavesnap" \
     "$here"/Wavesnap/*.swift
 
@@ -44,9 +44,35 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>LSApplicationCategoryType</key><string>public.app-category.graphics-design</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>CFBundleDocumentTypes</key>
+    <array><dict>
+        <key>CFBundleTypeName</key><string>Picture</string>
+        <key>CFBundleTypeRole</key><string>Viewer</string>
+        <!-- In the Open With menu, but never what pictures open with by themselves. -->
+        <key>LSHandlerRank</key><string>Alternate</string>
+        <key>LSItemContentTypes</key><array><string>public.image</string></array>
+    </dict></array>
+    <key>NSServices</key>
+    <array><dict>
+        <key>NSMenuItem</key><dict><key>default</key><string>Open in Wavesnap</string></dict>
+        <key>NSMessage</key><string>openInWavesnap</string>
+        <key>NSPortName</key><string>Wavesnap</string>
+        <key>NSSendTypes</key><array><string>public.png</string><string>public.tiff</string></array>
+        <key>NSSendFileTypes</key><array><string>public.image</string></array>
+    </dict></array>
 </dict>
 </plist>
 PLIST
+
+# Keys for sharing links, from a private file that git ignores (see "Share links" in the README).
+# They name the app to Dropbox and Google. Without the file the app builds and just can't make links.
+keys="$here/.env.sharing"
+if [[ -f "$keys" ]]; then
+    for pair in DROPBOX_APP_KEY:WavesnapDropboxKey GOOGLE_CLIENT_ID:WavesnapGoogleClientID GOOGLE_CLIENT_SECRET:WavesnapGoogleClientSecret; do
+        value="$(sed -n "s/^${pair%%:*}=//p" "$keys" | tail -1 | tr -d '[:space:]"')"
+        if [[ -n "$value" ]]; then plutil -insert "${pair##*:}" -string "$value" "$app/Contents/Info.plist"; fi
+    done
+fi
 
 xattr -cr "$app"
 # Signed with this Mac's own certificate, so every build is the same app to macOS and keeps its

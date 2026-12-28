@@ -25,6 +25,12 @@ final class Preferences {
     }
     /// Save (⌘S) writes straight into `saveFolder` instead of asking where each time.
     var savesWithoutAsking: Bool { didSet { defaults.set(savesWithoutAsking, forKey: "savesWithoutAsking") } }
+    /// What saved, dragged and shared files are, how big, and what they are called.
+    var fileKind: FileKind { didSet { defaults.set(fileKind.rawValue, forKey: "fileKind") } }
+    var halvesFiles: Bool { didSet { defaults.set(halvesFiles, forKey: "halvesFiles") } }
+    var namePattern: String { didSet { defaults.set(namePattern, forKey: "namePattern") } }
+    /// The whole screen is kept behind each capture, so it can be cropped wider later.
+    var keepsWholeScreen: Bool { didSet { defaults.set(keepsWholeScreen, forKey: "keepsWholeScreen") } }
     /// Every screenshot is also saved into `saveFolder` as soon as it is taken.
     var savesEveryCapture: Bool { didSet { defaults.set(savesEveryCapture, forKey: "savesEveryCapture") } }
     /// Where saved screenshots go.
@@ -71,6 +77,10 @@ final class Preferences {
         savesWithoutAsking = defaults.object(forKey: "savesWithoutAsking") as? Bool ?? false
         idleMotion = min(max(defaults.object(forKey: "idleMotion") as? Double ?? Self.standardIdleMotion, 0), 1)
         savesEveryCapture = defaults.object(forKey: "savesEveryCapture") as? Bool ?? false
+        fileKind = defaults.string(forKey: "fileKind").flatMap(FileKind.init) ?? .png
+        halvesFiles = defaults.object(forKey: "halvesFiles") as? Bool ?? false
+        namePattern = defaults.string(forKey: "namePattern") ?? FileNames.standard
+        keepsWholeScreen = defaults.object(forKey: "keepsWholeScreen") as? Bool ?? true
         if let path = defaults.string(forKey: "saveFolder"), !path.isEmpty {
             saveFolder = URL(fileURLWithPath: path, isDirectory: true)
         } else {
@@ -81,7 +91,18 @@ final class Preferences {
     /// What the Save button's tooltip says, which depends on "Save without asking".
     var saveHelp: String {
         savesWithoutAsking ? "Save the finished picture to \(folderLabel) (⌘S)"
-                           : "Save the finished picture as a PNG file (⌘S)"
+                           : "Save the finished picture as a \(fileKind.rawValue) file (⌘S)"
+    }
+
+    func fileName(date: Date = Date(), look: String) -> String {
+        FileNames.name(namePattern, date: date, look: look) + "." + fileKind.ending
+    }
+
+    /// The finished picture as a file of the chosen kind and size.
+    func file(_ image: CGImage, dpi: Double) -> Data? {
+        guard halvesFiles else { return Pixels.encode(image, dpi: dpi, as: fileKind) }
+        let half = Pixels.downscaled(image, maxSide: (CGFloat(max(image.width, image.height)) / 2).rounded())
+        return Pixels.encode(half, dpi: max(dpi / 2, 72), as: fileKind)
     }
 
     /// The save folder as people write it: "~/Pictures/Wavesnap".

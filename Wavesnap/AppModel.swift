@@ -24,6 +24,18 @@ final class AppModel {
 
     /// How closely the editor is looking at the picture.
     var zoom = CanvasZoom()
+    /// The marks on the screenshot, the tool in hand and the open tab.
+    var editing = Editing() {
+        didSet {
+            if editing.tab != oldValue.tab {
+                zoom.showAll()
+                editing.crop = nil
+                editing.selected = nil
+                if editing.typing != nil { finishTyping() }
+            }
+            if editing.drawn != oldValue.drawn { redrawMarks() }
+        }
+    }
     /// The full-size finished picture, drawn only while zoomed in on one too big for `preview` to
     /// show all of its detail.
     private(set) var sharp: CGImage?
@@ -32,22 +44,26 @@ final class AppModel {
     func sharpen() async {
         guard zoom.isZoomed, let dressed, previewShot !== dressed else {
             sharp = nil
+            sharpBare = nil
             return
         }
+        guard sharpBare == nil else { return }      // only the marks changed, and those are drawn
         // It takes a while for a big one, so wait until a slider being dragged comes to rest.
         try? await Task.sleep(for: .milliseconds(120))
         guard !Task.isCancelled else { return }
         let look = look
-        let picture = await Task.detached(priority: .userInitiated) { Composer.render(shot: dressed, look: look) }.value
+        let picture = await Task.detached(priority: .userInitiated) { Composer.dress(shot: dressed, look: look) }.value
         guard !Task.isCancelled, self.dressed === dressed, self.look == look else { return }
-        sharp = picture
+        sharpBare = picture
+        sharp = picture.map(marking.applied)
     }
 
     /// How big the finished picture really is, in points on this Mac's screen. The editor never
     /// shows it bigger than this unless it is zoomed.
     var naturalSize: CGSize? {
         guard let shot, let image = dressed ?? Optional(shot.image) else { return nil }
-        let size = Composer.canvasSize(for: image, look: look)
+        let around = shot.croppable.image
+        let size = editing.tab == .crop ? (width: around.width, height: around.height) : Composer.canvasSize(for: image, look: look)
         let scale = max(shot.dpi / 72, 1)
         return CGSize(width: (Double(size.width) / scale).rounded(), height: (Double(size.height) / scale).rounded())
     }
@@ -71,7 +87,7 @@ final class AppModel {
             return
         }
         // A backdrop is only shuffled for a new screenshot.
-        load(shot, shuffle: false)
+        load(shot, shuffle: false, marks: History.shared.marks(for: entry))
         self.entry = entry
         // The look its picture was finished with isn't kept, so the next copy or save replaces it.
         entryLook = nil
@@ -107,7 +123,7 @@ final class AppModel {
     /// Copies a finished picture from the history to the clipboard.
     /// `inWindow` says it was asked for in the window, which is then where the notice belongs.
     func copy(_ entry: History.Entry, inWindow: Bool = false) {
-        guard let data = History.shared.finishedData(for: entry) else {
+        guard let data = finishedData(entry) else {
             flash("Couldn't copy that screenshot")
             return
         }
@@ -139,6 +155,13 @@ final class AppModel {
     private(set) var shot: Shot?
     private(set) var preview: CGImage?
     private(set) var notice: String?
+    /// A button beside the notice, such as Cancel while a browser is being waited for.
+    private(set) var noticeAction: NoticeAction?
+    struct NoticeAction {
+        let title: String
+        let help: String
+        let run: @MainActor () -> Void
+    }
     private(set) var needsScreenAccess = false
 
     /// Set by the window so the model can reopen it after it has been closed.
@@ -147,13 +170,20 @@ final class AppModel {
     /// The screenshot after auto-balance (or the screenshot itself when that is off or doesn't apply).
     @ObservationIgnored private var dressed: CGImage?
     @ObservationIgnored private var previewShot: CGImage?
+    /// Where the screenshot's top left corner went when it was tidied.
+    @ObservationIgnored private var tidiedBy = CGPoint.zero
+    /// `preview` and `sharp` before anything is drawn on them.
+    @ObservationIgnored private var previewBare: Dressed?
+    @ObservationIgnored private var sharpBare: Dressed?
     /// Where the screenshot in the editor sits in the history, and the look of the full-size
     /// finished picture the history has for it (nil while it has none, or when that isn't known).
     @ObservationIgnored private var entry: History.Entry?
     @ObservationIgnored private var entryLook: Look?
     /// Entries recorded with the preview standing in, until their full-size picture is drawn.
-    @ObservationIgnored private var awaitingFullSize: Set<UUID> = []
+    @ObservationIgnored private var awaitingFullSize: [UUID: Int] = [:]
+    @ObservationIgnored private var fullSizeAsked = 0
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
+    @ObservationIgnored private var shareTask: Task<Void, Never>?
     @ObservationIgnored private var draggedOut: URL?
     @ObservationIgnored private var capturing = false
     @ObservationIgnored private var loading = false
@@ -172,19 +202,31 @@ final class AppModel {
     /// stays in the history, as it was last copied or saved.
     func closePicture() {
         guard shot != nil else { return }
+        finishTyping()
         shot = nil
+        let tab = editing.tab
+        editing = Editing()
+        // Someone marking up a few in a row carries on where they were; cropping is a one-off.
+        if tab == .markUp { editing.tab = tab }
         entry = nil
         entryLook = nil
         prepare()
     }
 
-    private func load(_ shot: Shot, shuffle: Bool) {
+    private func load(_ shot: Shot, shuffle: Bool, marks: [Mark] = []) {
+        finishTyping()
+        let tab = editing.tab
+        self.shot = nil             // so nothing is drawn while things are swapped
+        editing = Editing()
+        if tab != .crop { editing.tab = tab }
+        editing.marks = marks
         self.shot = shot
-        zoom = CanvasZoom()
+        zoom.showAll()
         needsScreenAccess = false
-        if shuffle {
+        // A look saved under My looks is wanted as it is, and so is a colour picked by hand.
+        if shuffle, !SavedLooks.shared.contains(look) {
             loading = true
-            look.shuffle()
+            if look.palette.isOwn { look.shuffleWaves() } else { look.shuffle() }
             loading = false
         }
         prepare()
@@ -198,25 +240,93 @@ final class AppModel {
               let entry = History.shared.record(original: shot, finished: preview) else { return }
         self.entry = entry
         // A screenshot small enough that the preview wasn't scaled down: that is the finished picture.
-        if previewShot === dressed {
+        if previewShot === dressed, look.ratio.pixels == nil {
             entryLook = look
             return
         }
-        // For a bigger one the preview stands in until the full-size picture is drawn. That takes
-        // over a second at 5K, so it is done off the main thread, and only once this event is
-        // over: a capture that goes on to copy draws the picture anyway (see `exportPNG`).
-        awaitingFullSize.insert(entry.id)
-        let look = look
+        drawFullSize(for: entry, from: dressed)
+    }
+
+    /// For a big screenshot the preview stands in, in the history, until the full-size picture is
+    /// drawn. That takes over a second at 5K, so it is done off the main thread, and only once
+    /// this event is over: a capture that goes on to copy draws the picture anyway (see
+    /// `exportPNG`). `after` waits for more changes to come first.
+    private func drawFullSize(for entry: History.Entry, from dressed: CGImage, after wait: Duration = .zero) {
+        fullSizeAsked += 1
+        let asked = fullSizeAsked, look = look, marking = marking
+        awaitingFullSize[entry.id] = asked
         Task { @MainActor in
-            guard self.awaitingFullSize.contains(entry.id) else { return }
+            if wait > .zero { try? await Task.sleep(for: wait) }
+            guard self.awaitingFullSize[entry.id] == asked else { return }
             let picture = await Task.detached(priority: .utility) {
-                Composer.render(shot: dressed, look: look)
+                Composer.render(shot: dressed, look: look, marking: marking)
             }.value
-            // Copied or saved in the meantime: the history already has something newer.
-            guard self.awaitingFullSize.remove(entry.id) != nil, let picture else { return }
+            // Copied, saved or changed in the meantime: the history has or gets something newer.
+            guard self.awaitingFullSize[entry.id] == asked else { return }
+            self.awaitingFullSize[entry.id] = nil
+            guard let picture else { return }
             History.shared.update(entry, finished: picture)
-            if self.entry == entry { self.entryLook = look }
+            if self.entry?.id == entry.id { self.entryLook = look }
         }
+    }
+
+    // MARK: Marks and crops
+
+    /// The marks, and where the screenshot they belong to lies in the tidied one.
+    var marking: Marking {
+        guard let shot else { return Marking() }
+        return Marking(marks: editing.drawn, original: shot.size, offset: tidiedBy, width: dressed.map { CGFloat($0.width) })
+    }
+
+    /// Where the original screenshot's top left corner lies in the finished picture, and that
+    /// picture's size, both in full-size pixels.
+    var placement: (origin: CGPoint, canvas: CGSize)? {
+        guard let dressed else { return nil }
+        let rect = Composer.shotRect(for: dressed, look: look), size = Composer.canvasSize(for: dressed, look: look)
+        return (CGPoint(x: rect.minX + tidiedBy.x, y: rect.minY + tidiedBy.y), CGSize(width: size.width, height: size.height))
+    }
+
+    /// Makes a change of marks or crop stick: it can be undone, and the history has it.
+    func commit(_ name: String, marksBefore: [Mark], shotBefore: Shot? = nil, now cropped: Shot? = nil, run: String? = nil) {
+        guard let shot else { return }
+        editing.remember(Editing.Step(name: name, shot: shotBefore ?? shot, marks: marksBefore, run: run))
+        if let cropped {
+            self.shot = cropped
+            prepare()
+        }
+        keepInHistory()
+    }
+
+    func stepEditing(back: Bool) {
+        guard let shot, let step = editing.step(back: back, shot: shot) else { return }
+        if step.shot.image !== shot.image {
+            self.shot = step.shot
+            prepare()
+        }
+        keepInHistory()
+    }
+
+    /// The history gets every change at once, unlike a change of look: something that was just
+    /// hidden must not still be showing in the copy it hands out.
+    private func keepInHistory() {
+        guard let entry, let shot, let preview, let dressed else { return }
+        let revised = History.shared.revise(entry, original: shot, marks: editing.marks)
+        self.entry = revised
+        History.shared.update(revised, finished: preview)
+        entryLook = nil
+        if previewShot === dressed, look.ratio.pixels == nil {
+            entryLook = look
+            awaitingFullSize[revised.id] = nil
+        } else {
+            drawFullSize(for: revised, from: dressed, after: .milliseconds(700))
+        }
+    }
+
+    /// An entry's finished picture; the one in the editor may have to be drawn first.
+    func finishedData(_ entry: History.Entry) -> Data? {
+        if entry.id == self.entry?.id { finishTyping() }
+        if entry.id == self.entry?.id, awaitingFullSize[entry.id] != nil { return exportPNG() }
+        return History.shared.finishedData(for: entry)
     }
 
     /// Works from the toolbar, the menu, and the global shortcut (when another app is in front).
@@ -261,14 +371,15 @@ final class AppModel {
             Task { @MainActor in
                 defer { self.capturing = false }
                 do {
-                    let image = try await ScreenGrab.image(of: selection, snapToWindow: self.snapsToWindows)
-                    guard !Pixels.isBlank(image) else {
+                    let shot = try await ScreenGrab.shot(of: selection, snapToWindow: self.snapsToWindows,
+                                                         keepingScreen: Preferences.shared.keepsWholeScreen)
+                    guard !Pixels.isBlank(shot.image) else {
                         self.bringForward()
                         self.flash("The capture came back empty. Check Screen Recording is on for Wavesnap, then reopen it.", seconds: 7)
                         return
                     }
                     Preferences.shared.playCaptureSound()
-                    self.use(Shot(image: image, dpi: 72 * Double(selection.scale)))
+                    self.use(shot)
                     let copied = self.copiesAfterCapture && self.copyToClipboard()
                     if Preferences.shared.savesEveryCapture { self.saveToFolder(announce: false) }
                     if quiet, copied, let preview = self.preview {
@@ -305,11 +416,28 @@ final class AppModel {
     }
 
     func paste() {
+        if editing.typing != nil {
+            NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+            return
+        }
         if let shot = Pixels.shot(from: .general) {
             use(shot)
         } else {
             flash("No image on the clipboard")
         }
+    }
+
+    /// A picture dropped on the menu bar icon or sent from another app's Services menu.
+    @discardableResult
+    func takeIn(_ pasteboard: NSPasteboard) -> Bool {
+        guard let shot = Pixels.shot(from: pasteboard) else {
+            bringForward()
+            flash("Couldn't read that image")
+            return false
+        }
+        use(shot)
+        bringForward()
+        return true
     }
 
     func open() {
@@ -358,6 +486,10 @@ final class AppModel {
     // MARK: Getting the result out
 
     func copy() {
+        if editing.typing != nil, let text = NSApp.keyWindow?.firstResponder as? NSTextView, text.selectedRange().length > 0 {
+            text.copy(nil)
+            return
+        }
         if copyToClipboard() { flash("Copied") }
     }
 
@@ -384,9 +516,9 @@ final class AppModel {
     @discardableResult
     private func saveToFolder(announce: Bool) -> Bool {
         let preferences = Preferences.shared
-        guard let data = exportPNG() else { return false }
+        guard let (data, name) = exportFile() else { return false }
         do {
-            try preferences.write(data, named: Self.fileName())
+            try preferences.write(data, named: name)
             if announce { flash("Saved to \(preferences.saveFolder.lastPathComponent)") }
             return true
         } catch {
@@ -405,11 +537,11 @@ final class AppModel {
     func saveAs() {
         guard shot != nil else { return }
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = Self.fileName()
+        panel.allowedContentTypes = [Preferences.shared.fileKind.type]
+        panel.nameFieldStringValue = fileName()
         let folder = Preferences.shared.saveFolder
         if FileManager.default.fileExists(atPath: folder.path) { panel.directoryURL = folder }
-        guard panel.runModal() == .OK, let url = panel.url, let data = exportPNG() else { return }
+        guard panel.runModal() == .OK, let url = panel.url, let (data, _) = exportFile() else { return }
         do {
             try data.write(to: url)
             flash("Saved")
@@ -418,10 +550,106 @@ final class AppModel {
         }
     }
 
+    // MARK: Sharing
+
+    /// The screenshot in the history that is open in the editor.
+    var openEntryID: UUID? { entry?.id }
+
+    /// Puts a picture online and copies the link to it. `chosen` nil means the one in the editor.
+    /// Signing in comes first when the account isn't connected yet.
+    func shareLink(_ chosen: History.Entry?, on service: CloudService) {
+        guard shareTask == nil else { return }
+        guard let (data, name) = picture(chosen) else { return flash("Couldn't share that screenshot") }
+        let id = chosen?.id ?? entry?.id
+        // Asked for from the menu bar with no window open, the answer comes in the corner instead.
+        let quiet = chosen != nil && !NSApp.windows.contains { $0.isVisible && $0.canBecomeMain }
+        shareTask = Task {
+            defer { shareTask = nil }
+            do {
+                if !Sharing.shared.isConnected(service) { try await signIn(to: service) }
+                hold("Uploading to \(service.name)…")
+                let link = try await Sharing.shared.link(to: data, named: name, entry: id, on: service)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(link.absoluteString, forType: .string)
+                if quiet, let chosen, let small = History.shared.thumbnail(for: chosen, side: 472) {
+                    notice = nil
+                    toast.show(image: small, message: "Link copied", palette: look.palette, on: nil) { [weak self] in self?.reopen(chosen) }
+                } else {
+                    flash("Link copied. Anyone who has it can see the picture.", seconds: 4)
+                }
+            } catch {
+                explain(error, service)
+            }
+        }
+    }
+
+    /// Settings' Connect button.
+    func connect(_ service: CloudService) {
+        guard shareTask == nil else { return }
+        shareTask = Task {
+            defer { shareTask = nil }
+            do {
+                try await signIn(to: service)
+                flash("\(service.name) connected", seconds: 3)
+            } catch {
+                explain(error, service)
+            }
+        }
+    }
+
+    private func signIn(to service: CloudService) async throws {
+        hold("Finish signing in to \(service.name) in your browser",
+             action: NoticeAction(title: "Cancel", help: "Stop signing in") { Sharing.shared.cancelSignIn() })
+        try await Sharing.shared.connect(service)
+        bringForward()
+    }
+
+    func stopSharing(_ id: UUID?) {
+        guard shareTask == nil else { return }
+        shareTask = Task {
+            defer { shareTask = nil }
+            do {
+                hold("Taking the link down…")
+                if let id { try await Sharing.shared.stopSharing(id) } else { try await Sharing.shared.stopSharingAll() }
+                flash("Stopped sharing. The link no longer works.", seconds: 4)
+            } catch let failure as Sharing.StopFailure {
+                bringForward()
+                flash("Still shared. " + failure.cause.message(for: failure.service), seconds: 7)
+            } catch {
+                flash("Couldn't stop sharing")
+            }
+        }
+    }
+
+    private func explain(_ error: Error, _ service: CloudService) {
+        if error is CancellationError || error as? CloudError == .cancelled { return flash("Sign-in cancelled") }
+        bringForward()
+        flash((error as? CloudError ?? .failed(0)).message(for: service), seconds: 7)
+    }
+
+    /// AirDrop, Messages or Mail: they are handed the finished picture as a file.
+    func send(_ chosen: History.Entry?, with service: NSSharingService) {
+        guard let (data, name) = picture(chosen) else { return flash("Couldn't share that screenshot") }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        guard (try? data.write(to: url)) != nil, service.canPerform(withItems: [url]) else {
+            return flash("\(service.title) isn't set up on this Mac", seconds: 4)
+        }
+        service.perform(withItems: [url])
+    }
+
+    private func picture(_ chosen: History.Entry?) -> (Data, String)? {
+        guard let chosen else { return exportFile() }
+        // The history has PNGs; the file sent is the kind chosen in Settings.
+        guard let finished = finishedData(chosen), let shot = Pixels.shot(from: finished),
+              let data = Preferences.shared.file(shot.image, dpi: shot.dpi) else { return nil }
+        return (data, fileName(chosen.date))
+    }
+
     /// Dragging the preview out of the window hands over a PNG file.
     func dragProvider() -> NSItemProvider {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(Self.fileName())
-        guard let data = exportPNG(), (try? data.write(to: url)) != nil,
+        guard let (data, name) = exportFile() else { return NSItemProvider() }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        guard (try? data.write(to: url)) != nil,
               let provider = NSItemProvider(contentsOf: url) else { return NSItemProvider() }
         // Without this Finder names the dropped file "PNG image".
         provider.suggestedName = url.deletingPathExtension().lastPathComponent
@@ -430,14 +658,26 @@ final class AppModel {
     }
 
     func exportPNG() -> Data? {
-        guard let shot, let image = Composer.render(shot: dressed ?? shot.image, look: look) else { return nil }
+        guard let shot, let image = exportImage() else { return nil }
+        return Pixels.png(image, dpi: shot.dpi)
+    }
+
+    /// The finished picture as the kind of file chosen in Settings, and its name.
+    func exportFile() -> (Data, String)? {
+        guard let shot, let image = exportImage(), let data = Preferences.shared.file(image, dpi: shot.dpi) else { return nil }
+        return (data, fileName())
+    }
+
+    private func exportImage() -> CGImage? {
+        finishTyping()
+        guard let shot, let image = Composer.render(shot: dressed ?? shot.image, look: look, marking: marking) else { return nil }
         // The history shows the picture as it was last copied or saved.
         if let entry, entryLook != look {
             History.shared.update(entry, finished: image)
             entryLook = look
-            awaitingFullSize.remove(entry.id)
+            awaitingFullSize[entry.id] = nil
         }
-        return Pixels.png(image, dpi: shot.dpi)
+        return image
     }
 
     // MARK: Private
@@ -447,11 +687,15 @@ final class AppModel {
         guard let shot else {
             dressed = nil
             previewShot = nil
+            previewBare = nil
             preview = nil
             sharp = nil
+            sharpBare = nil
             return
         }
-        let dressed = (look.balance ? Balance.apply(to: shot.image) : nil) ?? shot.image
+        let tidied = look.balance ? Balance.tidy(shot.image) : nil
+        tidiedBy = tidied?.offset ?? .zero
+        let dressed = tidied?.picture ?? shot.image
         self.dressed = dressed
         previewShot = Pixels.downscaled(dressed, maxSide: 1600)
         refreshPreview()
@@ -459,10 +703,27 @@ final class AppModel {
 
     private func refreshPreview() {
         sharp = nil
-        preview = previewShot.flatMap { Composer.render(shot: $0, look: look) }
+        sharpBare = nil
+        previewBare = previewShot.flatMap { Composer.dress(shot: $0, look: look) }
+        preview = previewBare.map(marking.applied)
+    }
+
+    /// Only the marks changed: they are drawn again on the picture as it was.
+    private func redrawMarks() {
+        guard shot != nil else { return }
+        preview = previewBare.map(marking.applied)
+        sharp = sharpBare.map(marking.applied)
+    }
+
+    /// A notice that stays until another one takes its place.
+    private func hold(_ message: String, action: NoticeAction? = nil) {
+        noticeTask?.cancel()
+        noticeAction = action
+        notice = message
     }
 
     private func flash(_ message: String, seconds: Double = 1.6) {
+        noticeAction = nil
         notice = message
         noticeTask?.cancel()
         noticeTask = Task {
@@ -471,9 +732,51 @@ final class AppModel {
         }
     }
 
-    private static func fileName() -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        return "Wavesnap \(formatter.string(from: Date())).png"
+    private func fileName(_ date: Date = Date()) -> String {
+        Preferences.shared.fileName(date: date, look: SavedLooks.shared.items.first { $0.look == look }?.name ?? look.style.rawValue)
+    }
+
+    // MARK: The user's own pictures
+
+    private func askForPicture(_ message: String) -> CGImage? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.message = message
+        panel.prompt = "Use"
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        guard let shot = Pixels.shot(from: url) else {
+            flash("Couldn't read that image")
+            return nil
+        }
+        return shot.image
+    }
+
+    func chooseBackdropPicture() {
+        guard let image = askForPicture("Choose a picture to use as the backdrop") else { return }
+        useAsBackdrop(image)
+    }
+
+    func useAsBackdrop(_ image: CGImage) {
+        guard let name = KeptPictures.shared.add(image, as: .backdrop) else { return flash("Couldn't keep that picture") }
+        var new = look
+        new.picture = name
+        new.style = .picture
+        look = new
+        prunePictures()
+    }
+
+    func chooseLogo() {
+        guard let image = askForPicture("Choose a logo for the watermark. One with a see-through background looks best.") else { return }
+        guard let name = KeptPictures.shared.add(image, as: .logo) else { return flash("Couldn't keep that picture") }
+        look.watermark.logo = name
+        look.watermark.isOn = true
+        prunePictures()
+    }
+
+    /// Deletes copies of pictures that neither the look in use nor a saved one needs.
+    func prunePictures() {
+        let used = SavedLooks.shared.pictures.union([look.picture, look.watermark.logo].compactMap { $0 })
+        KeptPictures.shared.prune(keeping: used)
     }
 }

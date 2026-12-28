@@ -66,4 +66,14 @@ func runZoomChecks() {
     var empty = CanvasZoom()
     empty.stepIn(); empty.toggle(at: nil); empty.stepOut()
     check(empty.shown == .zero, "zooming before there is a picture is harmless")
+
+    // Changing tab goes back to the whole picture, ready to be zoomed again.
+    var again = CanvasZoom()
+    again.measure(picture: CGSize(width: 800, height: 500), room: CGSize(width: 900, height: 600))
+    let whole = again.shown
+    again.zoom(to: 2, at: CGPoint(x: 100, y: 100))
+    again.showAll()
+    check(again.shown == whole && !again.isZoomed && whole.width > 0, "back to the whole picture, its size is still known")
+    again.zoom(to: 2)
+    check(again.isZoomed, "and it can be zoomed again")
 }

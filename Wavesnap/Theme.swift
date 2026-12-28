@@ -46,13 +46,16 @@ struct Theme: Equatable {
         onAccentRGB = Self.rgb(hue: hue, saturation: min(0.5, saturation * 0.7), brightness: 0.11)
     }
 
-    /// The editor's title bar tabs: Save green, Copy blue, Close red (Ben, 22 Dec 2026). White
+    /// The editor's title bar tabs: Save green, Copy blue, Close red (Ben, 22 Dec
+    /// 2026), and Share violet between them. White
     /// words on each reach 4.5 to 1, the least for small text.
     static let saveRGB = SIMD3<Double>(0.10, 0.52, 0.28)
     static let copyRGB = SIMD3<Double>(0.03, 0.44, 0.92)
+    static let shareRGB = SIMD3<Double>(0.48, 0.32, 0.86)
     static let closeRGB = SIMD3<Double>(0.84, 0.20, 0.18)
     static var save: Color { color(saveRGB) }
     static var copy: Color { color(copyRGB) }
+    static var share: Color { color(shareRGB) }
     static var close: Color { color(closeRGB) }
 
     var bench: Color { Self.color(benchRGB) }

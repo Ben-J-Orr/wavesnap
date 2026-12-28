@@ -5,6 +5,42 @@ import simd
 struct Shot {
     let image: CGImage
     let dpi: Double
+    /// What the screenshot was cut from, so that it can be cropped again, wider too.
+    var surround: Surround? = nil
+
+    /// The whole screen as it was when the screenshot was taken, or for a picture brought in
+    /// from elsewhere, all of that picture.
+    struct Surround {
+        let image: CGImage
+        var place: Place
+    }
+
+    struct Place: Codable, Equatable {
+        /// Where the screenshot lies in it, in pixels from its top left.
+        var area: CGRect
+        var isScreen: Bool
+    }
+
+    /// Something to crop from, whatever the screenshot came with.
+    var croppable: Surround {
+        surround ?? Surround(image: image, place: Place(area: CGRect(x: 0, y: 0, width: image.width, height: image.height), isScreen: false))
+    }
+
+    /// The least a side can be cropped to.
+    static let leastSide = 16.0
+
+    /// The same screenshot with another part of its surroundings cut out, or nil if that is the
+    /// part it already shows.
+    func cropped(to wanted: CGRect) -> Shot? {
+        var around = croppable
+        let whole = CGRect(x: 0, y: 0, width: around.image.width, height: around.image.height)
+        let area = CGRect(x: wanted.minX.rounded(), y: wanted.minY.rounded(), width: wanted.width.rounded(), height: wanted.height.rounded())
+            .intersection(whole)
+        guard area.width >= Self.leastSide, area.height >= Self.leastSide, area != around.place.area,
+              let part = around.image.cropping(to: area) else { return nil }
+        around.place.area = area
+        return Shot(image: part, dpi: dpi, surround: around)
+    }
 }
 
 /// The three colours of a wave backdrop.
@@ -21,12 +57,33 @@ struct Palette: Identifiable, Hashable {
         self.base = Self.rgb(base)
     }
 
+    /// The colours for a backdrop in a colour of the user's own: it is the glow, with a nearly
+    /// white crest and a deep ground of the same hue, like the palettes made by hand.
+    init(own colour: SIMD3<Float>) {
+        id = Self.ownID
+        // In the 256 steps a picture has, so that a remembered colour is the same colour.
+        let colour = (simd_clamp(colour, SIMD3(repeating: 0), SIMD3(repeating: 1)) * 255).rounded(.toNearestOrAwayFromZero) / 255
+        glow = colour
+        crest = simd_mix(colour, SIMD3(repeating: 1), SIMD3(repeating: 0.88))
+        let light = simd_dot(colour, SIMD3(0.299, 0.587, 0.114))
+        base = light > 0.8 ? simd_mix(colour, SIMD3(repeating: 1), SIMD3(repeating: 0.55)) : colour * 0.1
+    }
+
+    static let ownID = "Your colour"
+    var isOwn: Bool { id == Self.ownID }
+
     var glowColor: Color {
         Color(.sRGB, red: Double(glow.x), green: Double(glow.y), blue: Double(glow.z))
     }
 
     var baseColor: CGColor {
         CGColor(srgbRed: CGFloat(base.x), green: CGFloat(base.y), blue: CGFloat(base.z), alpha: 1)
+    }
+
+    /// The glow as 0xRRGGBB.
+    var hex: UInt32 {
+        let parts = (glow * 255).rounded(.toNearestOrAwayFromZero)
+        return UInt32(parts.x) << 16 | UInt32(parts.y) << 8 | UInt32(parts.z)
     }
 
     private static func rgb(_ hex: UInt32) -> SIMD3<Float> {
@@ -87,8 +144,18 @@ enum BackdropStyle: String, CaseIterable, Identifiable {
     case bars = "Bars"
     case rays = "Rays"
     case dots = "Dots"
+    /// One flat colour.
+    case plain = "Plain"
+    /// A picture of the user's own.
+    case picture = "Picture"
 
     var id: String { rawValue }
+
+    /// The patterns Wavesnap draws itself.
+    static let allCases: [BackdropStyle] = [.waves, .aurora, .bloom, .silk, .bars, .rays, .dots]
+    /// Everything that can be picked in the editor.
+    static let choices = allCases + [.plain, .picture]
+    var hasPattern: Bool { Self.allCases.contains(self) }
 
     /// The number the shader switches on.
     var index: Int { Self.allCases.firstIndex(of: self) ?? 0 }
@@ -100,6 +167,10 @@ enum Ratio: String, CaseIterable, Identifiable {
     case photo = "3:2"
     case classic = "4:3"
     case square = "1:1"
+    case instagram = "Instagram"
+    case story = "Story"
+    case linkedIn = "LinkedIn"
+    case x = "X"
 
     var id: String { rawValue }
 
@@ -110,8 +181,23 @@ enum Ratio: String, CaseIterable, Identifiable {
         case .photo: 3.0 / 2.0
         case .classic: 4.0 / 3.0
         case .square: 1
+        case .instagram, .story, .linkedIn, .x: pixels.map { $0.width / $0.height }
         }
     }
+
+    /// The exact size a site wants, which the finished picture is then made in.
+    var pixels: CGSize? {
+        switch self {
+        case .instagram: CGSize(width: 1080, height: 1350)
+        case .story: CGSize(width: 1080, height: 1920)
+        case .linkedIn: CGSize(width: 1200, height: 627)
+        case .x: CGSize(width: 1600, height: 900)
+        default: nil
+        }
+    }
+
+    static let shapes: [Ratio] = [.auto, .wide, .photo, .classic, .square]
+    static let social: [Ratio] = [.instagram, .story, .linkedIn, .x]
 }
 
 /// Everything the user can change about how a screenshot is dressed. Remembered between launches.
@@ -129,6 +215,10 @@ struct Look: Equatable {
     var size = Look.standardSize
     /// Even out margins and fade cut-off edges on flat-background shots (see `Balance`).
     var balance = true
+    /// The user's own backdrop (see `KeptPictures`), and how blurred it is, 0 to 1.
+    var picture: String?
+    var blur = 0.0
+    var watermark = Watermark()
 
     static let standardSize = 0.25
 
@@ -140,8 +230,17 @@ struct Look: Equatable {
     private static let storageKey = "look"
 
     static func saved() -> Look {
+        UserDefaults.standard.dictionary(forKey: storageKey).map(Look.init(stored:)) ?? Look()
+    }
+
+    init() {}
+
+    /// Anything missing or out of range falls back to the usual.
+    init(stored: [String: Any]) {
         var look = Look()
-        guard let stored = UserDefaults.standard.dictionary(forKey: storageKey) else { return look }
+        if stored["palette"] as? String == Palette.ownID, let hex = stored["colour"] as? Int, let hex = UInt32(exactly: hex) {
+            look.palette = Palette(own: Palette("", crest: hex, glow: hex, base: hex).glow)
+        }
         if let id = stored["palette"] as? String, let palette = Palette.all.first(where: { $0.id == id }) {
             look.palette = palette
         }
@@ -154,15 +253,29 @@ struct Look: Equatable {
         if let value = stored["size"] as? Double { look.size = min(max(value, 0), 1) }
         if let raw = stored["ratio"] as? String, let ratio = Ratio(rawValue: raw) { look.ratio = ratio }
         if let value = stored["balance"] as? Bool { look.balance = value }
-        return look
+        look.picture = stored["picture"] as? String
+        if look.style == .picture, look.picture == nil { look.style = .waves }
+        if let value = stored["blur"] as? Double { look.blur = min(max(value, 0), 1) }
+        look.watermark.isOn = stored["watermark"] as? Bool ?? false
+        look.watermark.text = stored["watermarkText"] as? String ?? ""
+        look.watermark.logo = stored["watermarkLogo"] as? String
+        if let place = (stored["watermarkPlace"] as? String).flatMap(Watermark.Place.init) { look.watermark.place = place }
+        self = look
     }
 
-    func save() {
-        UserDefaults.standard.set([
+    func save() { UserDefaults.standard.set(stored, forKey: Self.storageKey) }
+
+    var stored: [String: Any] {
+        var all: [String: Any] = [
             "palette": palette.id, "style": style.rawValue, "phase": Double(phase), "angle": Double(angle),
             "padding": padding, "corner": corner, "shadow": shadow, "size": size,
-            "ratio": ratio.rawValue, "balance": balance,
-        ] as [String: Any], forKey: Self.storageKey)
+            "ratio": ratio.rawValue, "balance": balance, "blur": blur,
+            "watermark": watermark.isOn, "watermarkText": watermark.text, "watermarkPlace": watermark.place.rawValue,
+        ]
+        all["picture"] = picture
+        all["watermarkLogo"] = watermark.logo
+        if palette.isOwn { all["colour"] = Int(palette.hex) }
+        return all
     }
 
     /// A new backdrop: a different colour from the one showing, and a new wave pattern.
