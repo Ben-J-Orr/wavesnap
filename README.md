@@ -2,7 +2,7 @@
 
 A small macOS app that turns plain screenshots into good-looking ones. Press ⇧⌘S, drag over part of your screen, and Wavesnap puts it on a backdrop, ready to copy or save.
 
-https://github.com/user-attachments/assets/d210605b-b1e6-488b-acc1-fc8d7be83728
+https://github.com/user-attachments/assets/65c685b5-52ec-40fa-93ac-f2fc1d3da06c
 
 ![Finished screenshots on different Wavesnap backdrops](docs/wall.jpg)
 
